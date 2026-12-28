@@ -11,7 +11,7 @@ public class PlayerAnimatorController : MonoBehaviour
 
     [Header("Idle Animations")]
     [SerializeField] private int numberOfIdleAnimations = 3;
-    [SerializeField] private string[] idleAnimationTriggers = { "Idle", "Idle2", "Idle3" };
+    [SerializeField] private string[] idleAnimationTriggers = { "Idle2", "Idle3" };
 
     private bool hasRandomizedIdle = false;
     private bool isIdle;
@@ -24,6 +24,7 @@ public class PlayerAnimatorController : MonoBehaviour
     [SerializeField] private float groundCheckDistance = 0.5f; // Distância reduzida
     [SerializeField] private LayerMask groundLayer;
     private bool wasFalling = false;
+    private bool wasNearGround = false;
     private bool isNearGround = false;
     private bool triggerLock = false; // Evita múltiplos triggers
 
@@ -37,6 +38,7 @@ public class PlayerAnimatorController : MonoBehaviour
 
     public void SetFinishState(bool isFinishing)
     {
+        if (animationPlayer == null) return;
         if (isFinishing)
         {
             ResetAllAnimations();
@@ -51,6 +53,11 @@ public class PlayerAnimatorController : MonoBehaviour
 
     private void ResetAllAnimations()
     {
+        if (animationPlayer == null) return;
+        // Idle tambem e reposto (antes ficava true para sempre). "dead" NAO:
+        // este reset corre todos os frames e cancelaria a animacao de morte;
+        // dead e reposto em StopDeathAnimation().
+        animationPlayer.SetBool("Idle", false);
         animationPlayer.SetBool("Walking", false);
         animationPlayer.SetBool("JumpingV", false);
         animationPlayer.SetBool("FallingV", false);
@@ -69,6 +76,8 @@ public class PlayerAnimatorController : MonoBehaviour
     }
     void Update()
     {
+        if (animationPlayer == null || PlayerController.instance == null ||
+            PlayerController.instance.RB == null) return;
         if (PlayerController.instance.isFinishing) return;
 
         // Atualiza o estado de movimento antes do salto
@@ -89,6 +98,11 @@ public class PlayerAnimatorController : MonoBehaviour
         {
             HandleIdleAnimations();
         }
+        else
+        {
+            // Ao sair do idle, a proxima paragem volta a sortear a variacao.
+            hasRandomizedIdle = false;
+        }
     }
 
     private void HandleIdleAnimations()
@@ -101,8 +115,24 @@ public class PlayerAnimatorController : MonoBehaviour
 
     private void PlayRandomIdleAnimation()
     {
-        int randomIndex = Random.Range(0, idleAnimationTriggers.Length);
-        animationPlayer.SetTrigger(idleAnimationTriggers[randomIndex]);
+        // "Idle" e um bool neste Animator; um trigger com o mesmo nome nao pode
+        // coexistir e falhava em silencio. Filtra-o mesmo que ainda esteja
+        // guardado no array serializado da cena/prefab.
+        // CONFIRMAR no Animator Controller: Idle=Bool, Idle2/Idle3=Trigger.
+        var validTriggers = new System.Collections.Generic.List<string>();
+        if (idleAnimationTriggers != null)
+        {
+            foreach (string trigger in idleAnimationTriggers)
+            {
+                if (!string.IsNullOrEmpty(trigger) && trigger != "Idle")
+                    validTriggers.Add(trigger);
+            }
+        }
+        if (validTriggers.Count > 0)
+        {
+            int randomIndex = Random.Range(0, validTriggers.Count);
+            animationPlayer.SetTrigger(validTriggers[randomIndex]);
+        }
         hasRandomizedIdle = true;
     }
 
@@ -126,6 +156,8 @@ public class PlayerAnimatorController : MonoBehaviour
         }
         else if (isGrounded)
         {
+            wasFalling = false;
+            wasNearGround = false;
             UpdateGroundAnimations();
         }
         else
@@ -136,19 +168,21 @@ public class PlayerAnimatorController : MonoBehaviour
 
     private void UpdateSwimAnimations()
     {
-        bool isMoving = PlayerController.instance.moveInput != 0 || PlayerController.instance.moveInputUp != 0;
+        bool isMoving = Mathf.Abs(PlayerController.instance.moveInput) > inputThreshold || Mathf.Abs(PlayerController.instance.moveInputUp) > inputThreshold;
         animationPlayer.SetBool(isMoving ? "Swim" : "IdleSwim", true);
     }
 
     private void UpdateClimbAnimations()
     {
-        bool isClimbing = PlayerController.instance.moveInputUp != 0;
+        bool isClimbing = Mathf.Abs(PlayerController.instance.moveInputUp) > inputThreshold;
         animationPlayer.SetBool(isClimbing ? "Climbing" : "ClimbingIdle", true);
     }
 
     private void UpdateGroundAnimations()
     {
-        bool isMoving = Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) > movementThreshold &&
+        // Velocity real chega (gelo/plataforma movel sem input nao e Idle);
+        // input tambem chega (arrancar contra uma parede mostra Walking).
+        bool isMoving = Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) > movementThreshold ||
                        Mathf.Abs(PlayerController.instance.moveInput) > inputThreshold;
 
         animationPlayer.SetBool(isMoving ? "Walking" : "Idle", true);
@@ -178,8 +212,9 @@ public class PlayerAnimatorController : MonoBehaviour
             {
                 animationPlayer.SetBool("FallingH", true);
 
-                // Trigger quando está perto do chão e não estava antes
-                if (isNearGround && !wasFalling && !triggerLock)
+                // Trigger na transicao para perto do chao durante a queda
+                // (antes exigia !wasFalling, falso desde o 1o frame de queda).
+                if (isNearGround && !wasNearGround && !triggerLock)
                 {
                     animationPlayer.SetTrigger("FallingHEnd");
                     triggerLock = true;
@@ -190,7 +225,7 @@ public class PlayerAnimatorController : MonoBehaviour
             {
                 animationPlayer.SetBool("FallingV", true);
 
-                if (isNearGround && !wasFalling && !triggerLock)
+                if (isNearGround && !wasNearGround && !triggerLock)
                 {
                     animationPlayer.SetTrigger("FallingVEnd");
                     triggerLock = true;
@@ -213,6 +248,7 @@ public class PlayerAnimatorController : MonoBehaviour
             wasFalling = false;
             triggerLock = false;
         }
+        wasNearGround = isNearGround;
     }
 
     private IEnumerator ResetTriggerLock()
@@ -224,9 +260,13 @@ public class PlayerAnimatorController : MonoBehaviour
 
     public void PlayDeathAnimation()
     {
+        if (animationPlayer == null) return;
         ResetAllAnimations();
         animationPlayer.SetBool("dead", true);
     }
 
-    public void StopDeathAnimation() => animationPlayer.SetBool("dead", false);
+    public void StopDeathAnimation()
+    {
+        if (animationPlayer != null) animationPlayer.SetBool("dead", false);
+    }
 }

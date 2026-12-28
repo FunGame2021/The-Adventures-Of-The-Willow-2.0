@@ -43,8 +43,10 @@ public class PlayerController : MonoBehaviour
     private bool jumpBoost;
     [SerializeField] private float boostedJumpTime;
 
-    [SerializeField] private float coyoteTime;
+    [SerializeField] private float coyoteTime = 0.12f;
     private float coyoteTimeCounter;
+    [SerializeField] private float jumpBufferTime = 0.12f;
+    private float jumpBufferCounter;
 
     [Header("Mobile Jump")]
     [SerializeField] private float mobileJumpBufferTime = 0.2f; // Tempo mínimo entre saltos no mobile
@@ -83,7 +85,7 @@ public class PlayerController : MonoBehaviour
     #endregion
 
     #region Ladder
-    [SerializeField] private float upSpeed;
+    [SerializeField] private float upSpeed = 3f;
     [HideInInspector] public float moveInputUp;
     [HideInInspector] public bool isOnLadder;
     [HideInInspector] public bool isClimbing;
@@ -98,8 +100,8 @@ public class PlayerController : MonoBehaviour
     [HideInInspector] public bool isOnWater;
     private float SwimGravity = 0f;
     private Vector2 swimMoveDirection;
-    [SerializeField] private float SwimSpeed;
-    [SerializeField] private float RotationSpeed;
+    [SerializeField] private float SwimSpeed = 4f;
+    [SerializeField] private float RotationSpeed = 540f;
 
     [SerializeField] private float waterJumpForce = 10f;
     private bool canJumpingOutOfWater; 
@@ -180,6 +182,18 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private ParticleSystem WaterParticles;
     private Vector2 _lastVelocity;
 
+    // Contadores de volumes/contactos sobrepostos (evita desligar estado ao sair de um de varios volumes)
+    private int waterVolumeCount;
+    private int ladderVolumeCount;
+    private int iceContactCount;
+    private int stickyContactCount;
+    private bool swimBoostHeld;
+    private float originalLinearDamping;
+    private PhysicsMaterial2D currentFrictionMaterial;
+    private bool colliderStateInitialized;
+    private bool appliedIsSmall;
+    private RigidbodyConstraints2D constraintsBeforeFreeze;
+
     #endregion
 
     #region finishline
@@ -204,7 +218,7 @@ public class PlayerController : MonoBehaviour
             instance = this;
         }
 
-        UserInput.instance.EnableInput();
+        if (UserInput.instance != null) UserInput.instance.EnableInput();
         originalParent = transform.parent;
         // Inicialize a c�mera ou realize outras a��es, se necess�rio.
         if (CameraZoom.instance != null)
@@ -218,70 +232,26 @@ public class PlayerController : MonoBehaviour
         vecGravity = new Vector2(0, -Physics2D.gravity.y);
         currentMoveSpeed = moveSpeed;
         targetMoveSpeed = moveSpeed;
-        normalGravity = sameGravityPlayer;
+        normalGravity = sameGravityPlayer > 0f ? sameGravityPlayer
+            : (RB != null && RB.gravityScale > 0f ? RB.gravityScale : 1f);
+        if (coyoteTime <= 0f) coyoteTime = 0.12f;
+        if (jumpBufferTime <= 0f) jumpBufferTime = 0.12f;
+        if (SwimSpeed <= 0f) SwimSpeed = 4f;
+        if (RotationSpeed <= 0f) RotationSpeed = 540f;
+        if (upSpeed <= 0f) upSpeed = 3f;
+        if (RB != null) originalLinearDamping = RB.linearDamping;
         originalRotation = transform.eulerAngles;
         stopPlayer = false;
 
-        //Change colliders with player state for big and small
-        if (playerstates.isSmall)
-        {
-            //For ground check
-            sizeCapsule = new Vector2(0.37f, 0.14f);
-
-            float newSizeX = 0.33f;
-
-            // Acesse o primeiro CapsuleCollider2D
-            footCollider.size = new Vector2(newSizeX, footCollider.size.y);
-
-            float newSize2X = 0.3f;
-            // Acesse o segundo CapsuleCollider2D
-            footCollider2.size = new Vector2(newSize2X, footCollider2.size.y);
-
-            // Deactivate big colliders
-            foreach (Collider2D collider in BigColliders)
-            {
-                collider.enabled = false;
-            }
-
-            // Activate small colliders
-            foreach (Collider2D collider in SmallColliders)
-            {
-                collider.enabled = true;
-            }
-        }
-        else
-        {
-            //For ground check
-            sizeCapsule = new Vector2(0.55f, 0.14f);
-
-            float newSizeX = 0.5945079f;
-
-            // Acesse o primeiro CapsuleCollider2D
-            footCollider.size = new Vector2(newSizeX, footCollider.size.y);
-
-            float newSize2X = 0.4789852f;
-            // Acesse o segundo CapsuleCollider2D
-            footCollider2.size = new Vector2(newSize2X, footCollider2.size.y);
-
-            // Deactivate small colliders
-            foreach (Collider2D collider in SmallColliders)
-            {
-                collider.enabled = false;
-            }
-
-            // Activate big colliders
-            foreach (Collider2D collider in BigColliders)
-            {
-                collider.enabled = true;
-            }
-        }
+        ApplyPlayerSizeState(playerstates == null || playerstates.isSmall, true);
     }
 
     void Update()
     {
-        Vector2 moveVector = Vector2.zero; 
-        
-        moveVector = UserInput.instance.GetMoveInput();
+        if (RB == null) return;
+        Vector2 moveVector = Vector2.zero;
+        if (UserInput.instance != null)
+            moveVector = UserInput.instance.GetMoveInput();
         
         moveInput = moveVector.x;
         moveInputUp = moveVector.y;
@@ -289,116 +259,47 @@ public class PlayerController : MonoBehaviour
 
 
 
-        if (IsCollidingWithNormalWall())
-        {
-            AddPlayerFriction2();
-        }
-        else
-        {
-            AddPlayerFriction();
-        }
+        // Friccao e gerida num unico sitio (FixedUpdate), para nao lutar entre Update/FixedUpdate.
 
         //fix player rotation on platform rotation
         if (!Swimming)
         {
+            if (PlayerTrans == null) PlayerTrans = transform;
             Vector3 eulers = PlayerTrans.eulerAngles;
             PlayerTrans.eulerAngles = new Vector3(eulers.x, eulers.y, zRotation);
         }
 
         #region PlayerStates
-        //Change colliders with player state for big and small
-        if (playerstates.isSmall)
+        // So reaplica colliders/tamanhos quando o estado muda (nao todos os frames).
+        // Crescer small->big espera por espaco livre por cima da cabeca.
+        if (playerstates != null)
         {
-            //For ground check
-            sizeCapsule = new Vector2(0.37f, 0.14f);
-
-            float newSizeX = 0.33f;
-
-            // Acesse o primeiro CapsuleCollider2D
-            footCollider.size = new Vector2(newSizeX, footCollider.size.y);
-
-            float newSize2X = 0.35f;
-            // Acesse o segundo CapsuleCollider2D
-            footCollider2.size = new Vector2(newSize2X, footCollider2.size.y);
-
-            // Deactivate big colliders
-            foreach (Collider2D collider in BigColliders)
+            bool wantSmall = playerstates.isSmall;
+            if (!colliderStateInitialized || wantSmall != appliedIsSmall)
             {
-                collider.enabled = false;
-            }
-
-            // Activate small colliders
-            foreach (Collider2D collider in SmallColliders)
-            {
-                collider.enabled = true;
-            }
-        }
-        else
-        {
-            //For ground check
-            sizeCapsule = new Vector2(0.55f, 0.14f);
-
-            float newSizeX = 0.5945079f;
-
-            // Acesse o primeiro CapsuleCollider2D
-            footCollider.size = new Vector2(newSizeX, footCollider.size.y);
-
-            float newSize2X = 0.5929367f;
-            // Acesse o segundo CapsuleCollider2D
-            footCollider2.size = new Vector2(newSize2X, footCollider2.size.y);
-            
-            // Deactivate small colliders
-            foreach (Collider2D collider in SmallColliders)
-            {
-                collider.enabled = false;
-            }
-
-            // Activate big colliders
-            foreach (Collider2D collider in BigColliders)
-            {
-                collider.enabled = true;
+                if (wantSmall || !appliedIsSmall || HasHeadroomToGrow())
+                    ApplyPlayerSizeState(wantSmall, false);
             }
         }
         #endregion
 
         #region checks wall, ground, platforms, water
-        // Detecção específica para plataformas móveis
-        Collider2D platformCollider = Physics2D.OverlapCapsule(groundCheck.position,
-            sizeCapsule, CapsuleDirection2D.Horizontal, angleCapsule,
-            whatIsMovingPlatform);
-
-        isOnPlatform = platformCollider != null;
-        if (isOnPlatform)
+        // isOnPlatform vem dos contactos de colisao (normal para cima), nao de overlap:
+        // encostar de lado a uma plataforma movel ja nao conta como estar em cima dela,
+        // e o Rigidbody nunca alterna Kinematic/Dynamic (isso anulava saltos).
+        if (groundCheck != null)
         {
-            RB.bodyType = RigidbodyType2D.Kinematic;
-        }
-        else
-        {
-            RB.bodyType = RigidbodyType2D.Dynamic;
-        }
-            
             isGrounded = Physics2D.OverlapCapsule(groundCheck.position, sizeCapsule,
                 CapsuleDirection2D.Horizontal, angleCapsule,
                 whatIsGround | whatIsMovingPlatform);
-        isTouchingWater = Physics2D.OverlapCircle(waterCheck.position, 0.2f, whatIsWater);
-        Collider2D colliders = Physics2D.OverlapCapsule(groundCheck.position, sizeCapsule, CapsuleDirection2D.Horizontal, angleCapsule, whatIsMovingPlatform);
-        if (colliders != null)
-        {
-            if (colliders.tag == "MovingPlatform")
-            {
-                SetPlayerParent(colliders.transform);
-                platform = colliders.gameObject.GetComponent<Rigidbody2D>();
-            }
         }
-        else
-        {
-            ResetPlayerParent();
-        }
+        isTouchingWater = waterCheck != null &&
+            Physics2D.OverlapCircle(waterCheck.position, 0.2f, whatIsWater);
         #endregion
         // Verifica se o jogador est� colidindo com uma parede
         IsCollidingWithWall();
 
-        if (!autoMovementEnabled)
+        if (!autoMovementEnabled && UserInput.instance != null)
         {
             if (!isWallJumping && !stopPlayer)
             {
@@ -424,89 +325,56 @@ public class PlayerController : MonoBehaviour
             #endregion
 
             #region Jump
-            //Button was just pushed
-            if (UserInput.instance.playerMoveAndExtraActions.PlayerActions.Jump.WasPressedThisFrame())
-            {
-                RB.bodyType = RigidbodyType2D.Dynamic;
+            // Edge-detection unificada teclado/mobile + jump buffer:
+            // premir um instante antes de aterrar ja nao perde o salto, e o
+            // coyote e consumido ao saltar (sem segundo salto no ar).
+            bool mobileJumpPressedNow = UserInput.instance.jumpButtonPressed;
+            bool jumpPressedThisFrame =
+                UserInput.instance.playerMoveAndExtraActions.PlayerActions.Jump.WasPressedThisFrame() ||
+                (mobileJumpPressedNow && !mobileJumpWasPressed &&
+                 Time.time > lastMobileJumpTime + mobileJumpBufferTime);
+            mobileJumpWasPressed = mobileJumpPressedNow;
 
-                if (!Swimming && isGrounded)
-                {
-                    AudioManager.instance.PlayOneShot(FMODEvents.instance.playerJump, this.transform.position);
-                }
-                if (isGrounded || coyoteTimeCounter > 0 && !Swimming)
+            if (jumpPressedThisFrame)
+                jumpBufferCounter = jumpBufferTime;
+            else if (jumpBufferCounter > 0f)
+                jumpBufferCounter -= Time.deltaTime;
+
+            if (jumpBufferCounter > 0f && !Swimming && !stopPlayer)
+            {
+                if (isGrounded || coyoteTimeCounter > 0f)
                 {
                     jump = true;
                     RB.linearVelocity = new Vector2(RB.linearVelocity.x, jumpPower);
                     jumpTimeCounter = 0;
+                    coyoteTimeCounter = 0f;
+                    jumpBufferCounter = 0f;
+                    lastMobileJumpTime = Time.time;
+                    PlayJumpSound();
                 }
-                if (isClimbing && !Swimming)
+                else if (isClimbing)
                 {
                     jump = true;
                     RB.linearVelocity = new Vector2(RB.linearVelocity.x, jumpPower);
                     jumpTimeCounter = 0;
                     isClimbing = false;
-                }
-            }
-            else if (UserInput.instance.jumpButtonPressed && !mobileJumpWasPressed && Time.time > lastMobileJumpTime + mobileJumpBufferTime)
-            {
-                // Lógica específica para mobile
-                mobileJumpWasPressed = true;
-                RB.bodyType = RigidbodyType2D.Dynamic;
-
-                if (!Swimming && isGrounded)
-                {
-                    AudioManager.instance.PlayOneShot(FMODEvents.instance.playerJump, this.transform.position);
-                }
-
-                if ((isGrounded || coyoteTimeCounter > 0) && !Swimming)
-                {
-                    jump = true;
-                    RB.linearVelocity = new Vector2(RB.linearVelocity.x, jumpPower);
-                    jumpTimeCounter = 0;
+                    jumpBufferCounter = 0f;
                     lastMobileJumpTime = Time.time;
+                    PlayJumpSound();
                 }
-
-                if (isClimbing && !Swimming)
-                {
-                    jump = true;
-                    RB.linearVelocity = new Vector2(RB.linearVelocity.x, jumpPower);
-                    jumpTimeCounter = 0;
-                    isClimbing = false;
-                    lastMobileJumpTime = Time.time;
-                }
+                // Wall jump consome o buffer em WallJump(), chamado abaixo.
             }
 
-
-
-            if (UserInput.instance.playerMoveAndExtraActions.PlayerActions.Jump.WasReleasedThisFrame()
-                || UserInput.instance.jumpButtonReleased)
+            bool jumpReleasedThisFrame =
+                UserInput.instance.playerMoveAndExtraActions.PlayerActions.Jump.WasReleasedThisFrame() ||
+                UserInput.instance.jumpButtonReleased;
+            if (jumpReleasedThisFrame && jump && !Swimming)
             {
-                if (!Swimming)
-                {
-                    jump = false;
-                    jumpTimeCounter = 0;
-                    if (RB.linearVelocity.y > 0)
-                    {
-                        RB.linearVelocity = new Vector2(RB.linearVelocity.x, RB.linearVelocity.y * 0.6f);
-                    }
-                }
-
-            }
-            else if (!UserInput.instance.jumpButtonPressed && mobileJumpWasPressed)
-            {
-                // Lógica específica para mobile
-                mobileJumpWasPressed = false;
-                mobileJumpWasReleased = true;
-
-                if (!Swimming)
-                {
-                    jump = false;
-                    jumpTimeCounter = 0;
-                    if (RB.linearVelocity.y > 0)
-                    {
-                        RB.linearVelocity = new Vector2(RB.linearVelocity.x, RB.linearVelocity.y * 0.6f);
-                    }
-                }
+                // Salto variavel: largar cedo corta a subida (uma so vez, via flag jump).
+                jump = false;
+                jumpTimeCounter = 0;
+                if (RB.linearVelocity.y > 0)
+                    RB.linearVelocity = new Vector2(RB.linearVelocity.x, RB.linearVelocity.y * 0.6f);
             }
             #endregion
             #region shoot
@@ -528,7 +396,6 @@ public class PlayerController : MonoBehaviour
             // Interpola��o suave da velocidade atual em rela��o � velocidade alvo
             currentMoveSpeed = Mathf.SmoothDamp(currentMoveSpeed, targetMoveSpeed, ref moveSpeedSmoothVelocity, speedChangeSmoothTime);
 
-            WallSlide();
             WallJump();
 
             #region climb ladder
@@ -538,55 +405,39 @@ public class PlayerController : MonoBehaviour
             }
             #endregion
             #region swim
+            // A velocidade de natacao e aplicada no FixedUpdate (velocity do
+            // Rigidbody); aqui so guardamos direcao/boost e rodamos o sprite.
+            // transform.Translate contornava a fisica e atravessava paredes.
             if (Swimming && !stopPlayer)
             {
-
-
-                if (UserInput.instance.playerMoveAndExtraActions.PlayerActions.Jump.IsPressed()
-                || UserInput.instance.jumpButtonPressed)
+                swimBoostHeld =
+                    UserInput.instance.playerMoveAndExtraActions.PlayerActions.Jump.IsPressed() ||
+                    UserInput.instance.jumpButtonPressed;
+                swimMoveDirection = new Vector2(moveInput, moveInputUp);
+                if (swimMoveDirection.sqrMagnitude > 0.0001f)
                 {
-                    if (isTouchingWater)
-                    {
-                        swimMoveDirection = new Vector2(moveInput, moveInputUp);
-                        float inputMagnitude = Mathf.Clamp01(swimMoveDirection.magnitude);
-                        swimMoveDirection.Normalize();
-                        transform.Translate(swimMoveDirection * SwimBoostSpeed * inputMagnitude * Time.deltaTime, Space.World);
-
-                        if (swimMoveDirection != Vector2.zero)
-                        {
-                            Quaternion toRotation = Quaternion.LookRotation(Vector3.forward, swimMoveDirection);
-                            transform.rotation = Quaternion.RotateTowards(transform.rotation, toRotation, RotationSpeed * Time.deltaTime);
-                        }
-                        canJumpingOutOfWater = true;
-                    }
+                    Quaternion toRotation = Quaternion.LookRotation(Vector3.forward, swimMoveDirection.normalized);
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation, toRotation, RotationSpeed * Time.deltaTime);
                 }
-                else
-                {
-                    swimMoveDirection = new Vector2(moveInput, moveInputUp);
-                    float inputMagnitude = Mathf.Clamp01(swimMoveDirection.magnitude);
-                    swimMoveDirection.Normalize();
-                    transform.Translate(swimMoveDirection * SwimSpeed * inputMagnitude * Time.deltaTime, Space.World);
-
-                    if (swimMoveDirection != Vector2.zero)
-                    {
-                        Quaternion toRotation = Quaternion.LookRotation(Vector3.forward, swimMoveDirection);
-                        transform.rotation = Quaternion.RotateTowards(transform.rotation, toRotation, RotationSpeed * Time.deltaTime);
-                    }
-                    canJumpingOutOfWater = false;
-                }
-
+                // Sair da agua: salto premido perto da superficie ou a nadar para cima.
+                canJumpingOutOfWater = swimBoostHeld && (isTouchingWater || moveInputUp > 0f);
             }
-
-            if (!isTouchingWater)
+            else
             {
-                canJumpingOutOfWater = false;
+                swimBoostHeld = false;
+                swimMoveDirection = Vector2.zero;
             }
 
             // Verifica colis�es para cada dire��o separadamente
-            RaycastHit2D groundHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.down, 0.01f, whatIsHit);
-            RaycastHit2D ceilingHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.up, 0.01f, whatIsHit);
-            RaycastHit2D leftHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.left, 0.01f, whatIsHit);
-            RaycastHit2D rightHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.right, 0.01f, whatIsHit);
+            bool castHitAny = false;
+            if (afterWaterOutside && castOrigin != null)
+            {
+                castHitAny =
+                    Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.down, 0.01f, whatIsHit).collider != null ||
+                    Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.up, 0.01f, whatIsHit).collider != null ||
+                    Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.left, 0.01f, whatIsHit).collider != null ||
+                    Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.right, 0.01f, whatIsHit).collider != null;
+            }
 
             if (isHeadFirst && !isGrounded && RB.linearVelocity.y < 0 && !Swimming && !isWallJumping && !isOnLadder && afterWaterOutside)
             {
@@ -606,7 +457,7 @@ public class PlayerController : MonoBehaviour
                 }
 
             }
-            if ((groundHit.collider != null || ceilingHit.collider != null || leftHit.collider != null || rightHit.collider != null) && afterWaterOutside)
+            if (castHitAny && afterWaterOutside)
             {
                 transform.eulerAngles = originalRotation;
                 afterWaterOutside = false;
@@ -616,16 +467,11 @@ public class PlayerController : MonoBehaviour
                 transform.eulerAngles = originalRotation;
             }
 
+            // canJumpWaterNow e so um temporizador de graca apos sair da agua;
+            // a gravidade e gerida num unico sitio (FixedUpdate, por estado).
+            // Antes, este bloco punha SwimGravity mesmo em terra e lutava com o FixedUpdate.
             if (canJumpWaterNow > 0)
-            {
-                RB.gravityScale = normalGravity;
-                canJumpWaterNow -= Time.deltaTime;
-            }
-            if (canJumpWaterNow <= 0)
-            {
-                RB.gravityScale = SwimGravity;
-                canJumpWaterNow = 0;
-            }
+                canJumpWaterNow = Mathf.Max(0f, canJumpWaterNow - Time.deltaTime);
 
             if (waterExitTime > 0)
             {
@@ -680,10 +526,7 @@ public class PlayerController : MonoBehaviour
             RB.linearVelocity = new Vector2(RB.linearVelocity.x, jumpForce);
             jumpTimeCounter = 0;
 
-            if (!Swimming)
-            {
-                AudioManager.instance.PlayOneShot(FMODEvents.instance.playerJump, this.transform.position);
-            }
+            if (!Swimming) PlayJumpSound();
         }
         else if (isWallSliding)
         {
@@ -711,16 +554,17 @@ public class PlayerController : MonoBehaviour
         isAutoMoving = true;
         float direction = moveRight ? 1f : -1f;
 
-        // Vira o player na direção correta
-        Turn(!moveRight);
+        // Vira o player na direcao correta (Turn() publico e bloqueado em auto-move)
+        TurnInternal(!moveRight);
 
         float elapsedTime = 0f;
 
         while (elapsedTime < duration)
         {
-            if (!isWallJumping && !Swimming && !isDead && !isOnPlatform)
+            if (!isWallJumping && !Swimming && !isDead && RB != null)
             {
-                RB.linearVelocity = new Vector2(direction * speed, RB.linearVelocity.y);
+                float platformVelocityX = isOnPlatform && platform != null ? platform.linearVelocity.x : 0f;
+                RB.linearVelocity = new Vector2(direction * speed + platformVelocityX, RB.linearVelocity.y);
             }
 
             elapsedTime += Time.deltaTime;
@@ -733,226 +577,223 @@ public class PlayerController : MonoBehaviour
 
     private void FixedUpdate()
     {
-        if (!autoMovementEnabled)
+        if (RB == null) return;
+
+        // Gravidade gerida num unico sitio, por estado. Antes era escrita no
+        // Update e no FixedUpdate com regras contraditorias (ex.: SwimGravity em terra).
+        if (stopPlayer)
         {
+            // FreezePlayer trata da gravidade/constraints.
+        }
+        else if (Swimming)
+            RB.gravityScale = SwimGravity;
+        else if (isClimbing)
+            RB.gravityScale = 0f;
+        else
+            RB.gravityScale = normalGravity;
 
-            if (knockbackTimer > 0)
-            {
-                // Reduzir o contador de tempo
-                knockbackTimer -= Time.fixedDeltaTime;
-                knocked = true;
-            }
-            // Verificar se o knockback terminou
-            if (knockbackTimer <= 0)
-            {
-                knocked = false;
-            }
+        if (knockbackTimer > 0)
+            knockbackTimer -= Time.fixedDeltaTime;
+        knocked = knockbackTimer > 0;
 
-            if (moveInput != 0)
-            {
-                RemovePlayerFriction();
-                RB.bodyType = RigidbodyType2D.Dynamic;
-            }
-            else
-            {
-                AddPlayerFriction();
-            }
+        // Friccao num unico sitio; materiais so sao repostos quando mudam.
+        if (isWallSliding)
+            AddPlayerFriction2();
+        else if (moveInput != 0 && !Swimming)
+            RemovePlayerFriction();
+        else
+            AddPlayerFriction();
 
-            #region Jump and walk
-            if (!knocked && !stopPlayer)
+        if (!autoMovementEnabled && !knocked && !stopPlayer && !isDead)
+        {
+            float platformVelocityX = isOnPlatform && platform != null ? platform.linearVelocity.x : 0f;
+
+            if (Swimming)
             {
-                //Walk
-                if (!isWallJumping && !Swimming && !isDead && !isOnPlatform)
+                // Natacao por velocity: colide com paredes/chao e respeita knockback.
+                float speed = swimBoostHeld ? SwimBoostSpeed : SwimSpeed;
+                Vector2 direction = swimMoveDirection;
+                float magnitude = Mathf.Clamp01(direction.magnitude);
+                if (magnitude > 0.0001f)
+                    direction = direction.normalized * magnitude;
+                RB.linearVelocity = direction * speed;
+            }
+            else if (isClimbing)
+            {
+                RB.linearVelocity = new Vector2(moveInput * currentMoveSpeed, moveInputUp * upSpeed);
+            }
+            else if (!isWallJumping)
+            {
+                // Walk (plataforma movel soma a sua velocidade, sem parenting/Kinematic)
+                if (isOnIcePlatform && isGrounded)
                 {
-                    if (!isOnIcePlatform && !isOnStickyPlatform)
+                    float targetVelocity = Mathf.Clamp(moveInput * iceSlideMaxSpeed,
+                        -iceSlideMaxSpeed, iceSlideMaxSpeed) + platformVelocityX;
+                    float accel = moveInput == 0f
+                        ? iceSlideAccelAmount * Mathf.Max(0.01f, iceSlipFactor)
+                        : iceSlideAccelAmount;
+                    float newVelocityX = Mathf.MoveTowards(RB.linearVelocity.x, targetVelocity,
+                        accel * Time.fixedDeltaTime);
+                    // Particulas ao inverter direcao no gelo (_lastVelocity agora e atualizado)
+                    if (WaterParticles != null && Mathf.Abs(_lastVelocity.x) > 0.1f &&
+                        Mathf.Abs(newVelocityX) > 0.1f &&
+                        Mathf.Sign(newVelocityX) != Mathf.Sign(_lastVelocity.x))
                     {
-                        RB.linearVelocity = new Vector2(moveInput * currentMoveSpeed, RB.linearVelocity.y);
+                        WaterParticles.transform.rotation = Quaternion.Euler(0, 178.554f,
+                            facingRight ? 38.72f : 139.186f);
+                        WaterParticles.Play();
                     }
-                    else if (isOnIcePlatform)
-                    {
-                        float targetVelocity = Mathf.Clamp(moveInput * iceSlideMaxSpeed, -iceSlideMaxSpeed, iceSlideMaxSpeed);
-                        RB.linearVelocity = new Vector2(Mathf.MoveTowards(RB.linearVelocity.x, targetVelocity * 10, iceSlideAccelAmount * Time.deltaTime), RB.linearVelocity.y);
-
-                        // Reduz a velocidade do jogador enquanto escorrega no gelo
-                        RB.AddForce(Vector2.left * RB.linearVelocity.x * iceSlipFactor * Time.deltaTime);
-                        if (Mathf.Sign(RB.linearVelocity.x) != Mathf.Sign(_lastVelocity.x))
-                        {
-                            if (facingRight)
-                            {
-                                Vector3 scale = WaterParticles.transform.localScale;
-                                scale.x *= 1;
-                                WaterParticles.transform.localScale = scale;
-                                WaterParticles.transform.rotation = Quaternion.Euler(0, 178.554f, 38.72f);
-                            }
-                            else
-                            {
-                                Vector3 scale = WaterParticles.transform.localScale;
-                                scale.x *= 1;
-                                WaterParticles.transform.localScale = scale;
-                                WaterParticles.transform.rotation = Quaternion.Euler(0, 178.554f, 139.186f);
-                            }
-
-                            WaterParticles.Play();
-                        }
-                    }
-                    else if (isOnStickyPlatform)
-                    {
-                        // Simular ader�ncia na plataforma pegajosa
-                        RB.linearVelocity = new Vector2(moveInput * currentMoveSpeed * stickyPlatformSlowdownFactor, RB.linearVelocity.y);
-                    }
+                    RB.linearVelocity = new Vector2(newVelocityX, RB.linearVelocity.y);
+                }
+                else if (isOnStickyPlatform && isGrounded)
+                {
+                    // stickyPlatformSlowdownFactor > 1 significa mais lento: divide, nao multiplica.
+                    float slowdown = Mathf.Max(0.01f, stickyPlatformSlowdownFactor);
+                    RB.linearVelocity = new Vector2(
+                        moveInput * currentMoveSpeed / slowdown + platformVelocityX,
+                        RB.linearVelocity.y);
                 }
                 else
                 {
-                    if (platform != null)
-                    {
-                        //RB.velocity = platform.GetComponent<Rigidbody2D>().velocity;
-                        RB.linearVelocity = new Vector2(moveInput * currentMoveSpeed + platform.linearVelocity.x, RB.linearVelocity.y);
-                    }
-                    else
-                    {
-                        RB.linearVelocity = new Vector2(moveInput * currentMoveSpeed, RB.linearVelocity.y);
-                    }
-                }
-                //Jump
-                if (jumpBoost && !stopPlayer && !isDead)
-                {
-                    jumpTime = boostedJumpTime; // Usar dura��o de salto aumentada
-                }
-                else
-                {
-                    jumpTime = normalJumpTime;
-                }
-
-                if (RB.linearVelocity.y > 0 && jump)
-                {
-                    jumpTimeCounter += Time.deltaTime;
-                    if (jumpTimeCounter > jumpTime)
-                    {
-                        jump = false;
-                    }
-                    float t = jumpTimeCounter / jumpTime;
-                    float currentJumpM = jumpMultiplier;
-
-                    if (t > 0.5f)
-                    {
-                        currentJumpM = jumpMultiplier * (1 - t);
-                    }
-                    RB.linearVelocity += vecGravity * currentJumpM * Time.deltaTime;
-                }
-
-                if (RB.linearVelocity.y < 0)
-                {
-                    RB.linearVelocity += vecGravity * (fallMultiplier - 1.0f) * Time.deltaTime;
-                    //RB.velocity -= vecGravity * fallMultiplier * Time.deltaTime;
-                }
-                #endregion
-
-                if (isClimbing && !Swimming)
-                {
-                    RB.gravityScale = 0;
-                    RB.linearVelocity = new Vector2(RB.linearVelocity.x, moveInputUp * upSpeed);
-                }
-                else
-                {
-                    if (!Swimming || !isOnWater)
-                    {
-                        RB.gravityScale = normalGravity;
-                    }
+                    RB.linearVelocity = new Vector2(
+                        moveInput * currentMoveSpeed + platformVelocityX,
+                        RB.linearVelocity.y);
                 }
             }
+            // isWallJumping: nao sobrescrever a velocity do wall jump neste passo.
         }
 
-        else
+        // Gravidade extra de salto/queda com o passo fixo (antes Time.deltaTime:
+        // dependia dos FPS de render) e nunca a nadar/escalar.
+        if (!Swimming && !isClimbing && !stopPlayer)
         {
-
-            if (moveInput != 0)
-            {
-                RemovePlayerFriction();
-                RB.bodyType = RigidbodyType2D.Dynamic;
-            }
-            else
-            {
-                AddPlayerFriction();
-            }
-
-
-            //Jump
-            if (jumpBoost && !stopPlayer && !isDead)
-            {
-                jumpTime = boostedJumpTime; // Usar dura��o de salto aumentada
-            }
-            else
-            {
-                jumpTime = normalJumpTime;
-            }
-
+            jumpTime = jumpBoost && !isDead ? boostedJumpTime : normalJumpTime;
             if (RB.linearVelocity.y > 0 && jump)
             {
-                jumpTimeCounter += Time.deltaTime;
+                jumpTimeCounter += Time.fixedDeltaTime;
                 if (jumpTimeCounter > jumpTime)
-                {
                     jump = false;
-                }
-                float t = jumpTimeCounter / jumpTime;
-                float currentJumpM = jumpMultiplier;
-
-                if (t > 0.5f)
-                {
-                    currentJumpM = jumpMultiplier * (1 - t);
-                }
-                RB.linearVelocity += vecGravity * currentJumpM * Time.deltaTime;
+                float t = jumpTime > 0f ? jumpTimeCounter / jumpTime : 1f;
+                float currentJumpM = t > 0.5f ? jumpMultiplier * (1f - t) : jumpMultiplier;
+                RB.linearVelocity += vecGravity * currentJumpM * Time.fixedDeltaTime;
             }
-
             if (RB.linearVelocity.y < 0)
-            {
-                RB.linearVelocity += vecGravity * (fallMultiplier - 1.0f) * Time.deltaTime;
-                //RB.velocity -= vecGravity * fallMultiplier * Time.deltaTime;
-            }
-
+                RB.linearVelocity += vecGravity * (fallMultiplier - 1.0f) * Time.fixedDeltaTime;
         }
+
+        // Wall slide no passo de fisica, sem exigir input direcional.
+        if (!autoMovementEnabled)
+            WallSlide();
+
+        _lastVelocity = RB.linearVelocity;
     }
 
     public void FreezePlayer()
     {
-        RB.constraints = RigidbodyConstraints2D.FreezePositionY; 
+        if (RB == null) return;
+        constraintsBeforeFreeze = RB.constraints;
+        RB.constraints = RigidbodyConstraints2D.FreezePositionY;
         RB.freezeRotation = true;
         stopPlayer = true;
         vecGravity = new Vector2(0, -Physics2D.gravity.y);
         RB.gravityScale = 0;
-        UserInput.instance.DisableInput();
+        if (UserInput.instance != null) UserInput.instance.DisableInput();
     }
     public void UnFreezePlayer()
     {
-        RB.constraints &= ~RigidbodyConstraints2D.FreezePositionY;
+        if (RB == null) return;
+        // Repoem as constraints que existiam antes do freeze (nao so FreezePositionY).
+        RB.constraints = constraintsBeforeFreeze;
         RB.freezeRotation = true;
         stopPlayer = false;
         RB.gravityScale = normalGravity;
-        UserInput.instance.EnableInput();
+        if (UserInput.instance != null) UserInput.instance.EnableInput();
     }
     public void ApplyKnockBack(float knockbackForce, float knockbackDuration, float knockbackUpForce, bool knockFromRight)
     {
+        if (RB == null) return;
         KnockBackCount = knockbackDuration;
         KnockFromRight = knockFromRight;
-        // Inicializar o contador de tempo
         knockbackTimer = knockbackDuration;
-
-        // Aplicar a for�a de knockback horizontal
+        // NOTA: convencao existente mantida (knockFromRight=true empurra para a direita);
+        // confirmar com quem chama antes de inverter.
         Vector2 knockbackDirection = knockFromRight ? Vector2.right : Vector2.left;
-        RB.linearVelocity = new Vector2(knockbackDirection.x * knockbackForce, RB.linearVelocity.y);
-
-        // Aplicar a for�a de knockback vertical
-        RB.linearVelocity += Vector2.up * knockbackUpForce;
+        // Impulso vertical sem stacking: nunca soma por cima de uma subida ja maior.
+        float newVelocityY = knockbackUpForce > 0f
+            ? Mathf.Max(RB.linearVelocity.y, knockbackUpForce)
+            : RB.linearVelocity.y + knockbackUpForce;
+        RB.linearVelocity = new Vector2(knockbackDirection.x * knockbackForce, newVelocityY);
     }
 
     public void Turn(bool faceRight)
     {
         if (autoMovementEnabled) return;
+        TurnInternal(faceRight);
+    }
+
+    // NOTA: facingRight tem semantica invertida face ao nome (input esquerda ->
+    // Turn(true) -> facingRight=true) e ha consumidores externos
+    // (PlayerMapController). Mantida de proposito; nao trocar sem auditar todos.
+    private void TurnInternal(bool faceRight)
+    {
         if (facingRight != faceRight)
         {
-            // Flips the player along the x-axis
             transform.localScale = new Vector3(-transform.localScale.x, transform.localScale.y, transform.localScale.z);
             facingRight = faceRight;
         }
+    }
+
+    private void PlayJumpSound()
+    {
+        if (AudioManager.instance != null && FMODEvents.instance != null)
+            AudioManager.instance.PlayOneShot(FMODEvents.instance.playerJump, transform.position);
+    }
+
+    // Colliders small/big: valores reconciliados com os que o Update aplicava
+    // em jogo (footCollider2 small 0.35 / big 0.5929367); os do Start eram codigo morto.
+    private void ApplyPlayerSizeState(bool isSmall, bool force)
+    {
+        if (!force && colliderStateInitialized && appliedIsSmall == isSmall) return;
+        appliedIsSmall = isSmall;
+        colliderStateInitialized = true;
+        if (isSmall)
+        {
+            sizeCapsule = new Vector2(0.37f, 0.14f);
+            if (footCollider != null)
+                footCollider.size = new Vector2(0.33f, footCollider.size.y);
+            if (footCollider2 != null)
+                footCollider2.size = new Vector2(0.35f, footCollider2.size.y);
+            SetCollidersEnabled(BigColliders, false);
+            SetCollidersEnabled(SmallColliders, true);
+        }
+        else
+        {
+            sizeCapsule = new Vector2(0.55f, 0.14f);
+            if (footCollider != null)
+                footCollider.size = new Vector2(0.5945079f, footCollider.size.y);
+            if (footCollider2 != null)
+                footCollider2.size = new Vector2(0.5929367f, footCollider2.size.y);
+            SetCollidersEnabled(SmallColliders, false);
+            SetCollidersEnabled(BigColliders, true);
+        }
+        // Material de friccao tem de ser reaplicado aos colliders recem-ativados.
+        PhysicsMaterial2D material = currentFrictionMaterial;
+        currentFrictionMaterial = null;
+        if (material != null) ApplyFrictionMaterial(material);
+    }
+
+    private void SetCollidersEnabled(Collider2D[] colliders, bool enabled)
+    {
+        if (colliders == null) return;
+        foreach (Collider2D collider in colliders)
+            if (collider != null) collider.enabled = enabled;
+    }
+
+    private bool HasHeadroomToGrow()
+    {
+        // Espaco livre acima dos pes para crescer small->big sem ficar preso.
+        Vector2 origin = groundCheck != null ? (Vector2)groundCheck.position : (Vector2)transform.position;
+        return Physics2D.OverlapCircle(origin + Vector2.up * 1.1f, 0.25f, whatIsGround) == null;
     }
 
     #region MovingPlatformsParents
@@ -966,60 +807,38 @@ public class PlayerController : MonoBehaviour
     }
     #endregion
 
-    public void AddPlayerFriction2()
-    {
-        RB.sharedMaterial = withFriction2;
-        footCollider.sharedMaterial = withFriction2;
-        footCollider2.sharedMaterial = withFriction2;
-        foreach (Collider2D collider in BigColliders)
-        {
-            collider.sharedMaterial = withFriction2;
-        }
+    public void AddPlayerFriction2() => ApplyFrictionMaterial(withFriction2);
+    public void AddPlayerFriction() => ApplyFrictionMaterial(withFriction);
+    public void RemovePlayerFriction() => ApplyFrictionMaterial(noFriction);
 
-        foreach (Collider2D collider in SmallColliders)
-        {
-            collider.sharedMaterial = withFriction2;
-        }
+    private void ApplyFrictionMaterial(PhysicsMaterial2D material)
+    {
+        if (material == null || material == currentFrictionMaterial) return;
+        currentFrictionMaterial = material;
+        if (RB != null) RB.sharedMaterial = material;
+        if (footCollider != null) footCollider.sharedMaterial = material;
+        if (footCollider2 != null) footCollider2.sharedMaterial = material;
+        SetCollidersMaterial(BigColliders, material);
+        SetCollidersMaterial(SmallColliders, material);
     }
 
-    public void AddPlayerFriction()
+    private void SetCollidersMaterial(Collider2D[] colliders, PhysicsMaterial2D material)
     {
-        RB.sharedMaterial = withFriction;
-        footCollider.sharedMaterial = withFriction;
-        footCollider2.sharedMaterial = withFriction;
-        foreach (Collider2D collider in BigColliders)
-        {
-            collider.sharedMaterial = withFriction;
-        }
-
-        foreach (Collider2D collider in SmallColliders)
-        {
-            collider.sharedMaterial = withFriction;
-        }
-    }
-    public void RemovePlayerFriction()
-    {
-        RB.sharedMaterial = noFriction;
-        footCollider.sharedMaterial = noFriction;
-        footCollider2.sharedMaterial = noFriction;
-        foreach (Collider2D collider in BigColliders)
-        {
-            collider.sharedMaterial = noFriction;
-        }
-
-        foreach (Collider2D collider in SmallColliders)
-        {
-            collider.sharedMaterial = noFriction;
-        }
+        if (colliders == null) return;
+        foreach (Collider2D collider in colliders)
+            if (collider != null) collider.sharedMaterial = material;
     }
 
     #region WallJumping
     private void WallSlide()
     {
-        if(IsCollidingWithWall() && !isGrounded && moveInput != 0f)
+        // Chamado no FixedUpdate. Sem exigir input: largar o direcional
+        // encostado a parede ja nao cancela o slide.
+        if (IsCollidingWithWall() && !isGrounded && !Swimming && !isWallJumping)
         {
             isWallSliding = true;
-            RB.linearVelocity = new Vector2(RB.linearVelocity.x, Mathf.Clamp(RB.linearVelocity.y, -wallSlidingSpeed, float.MaxValue));
+            if (RB.linearVelocity.y < -wallSlidingSpeed)
+                RB.linearVelocity = new Vector2(RB.linearVelocity.x, -wallSlidingSpeed);
         }
         else
         {
@@ -1028,58 +847,66 @@ public class PlayerController : MonoBehaviour
     }
     private bool IsCollidingWithWall()
     {
-        return Physics2D.OverlapCircle(wallCheck.position, rayDistance, whatIsWall);
+        return wallCheck != null &&
+            Physics2D.OverlapCircle(wallCheck.position, rayDistance, whatIsWall);
     }
     private bool IsCollidingWithNormalWall()
     {
-        return Physics2D.OverlapCircle(wallCheck.position, rayDistance, whatIsGround);
+        return wallCheck != null &&
+            Physics2D.OverlapCircle(wallCheck.position, rayDistance, whatIsGround);
     }
     private void WallJump()
     {
-        if (IsCollidingWithWall())
+        if (isWallSliding)
         {
-            if (isWallSliding)
-            {
-                isWallJumping = false;
-                wallJumpingDirection = -transform.localScale.x;
-                wallJumpingCounter = wallJumpingTime;
+            isWallJumping = false;
+            wallJumpingDirection = -Mathf.Sign(transform.localScale.x);
+            wallJumpingCounter = wallJumpingTime;
+            CancelInvoke(nameof(StopWallJumping));
+        }
+        else if (wallJumpingCounter > 0f)
+        {
+            // O contador expira tambem fora da parede (sem wall jump "guardado").
+            wallJumpingCounter -= Time.deltaTime;
+        }
 
-                CancelInvoke(nameof(StopWallJumping));
-            }
-            else
-            {
-                wallJumpingCounter -= Time.deltaTime;
-            }
-            if (UserInput.instance.playerMoveAndExtraActions.PlayerActions.Jump.WasPressedThisFrame()
-            || UserInput.instance.jumpButtonPressed && wallJumpingCounter > 0f && !Swimming)
-            {
-                isWallJumping = true;
-                wallJumpingCounter = 0f;
+        // Consome o jump buffer (edge-detection teclado/mobile ja feita no Update):
+        // segurar o botao mobile ja nao repete wall jumps.
+        if (jumpBufferCounter > 0f && wallJumpingCounter > 0f && !Swimming && !isGrounded && !stopPlayer)
+        {
+            // Boost testado ANTES de zerar o contador (antes nunca disparava).
+            bool boosted = UserInput.instance != null &&
+                (UserInput.instance.playerMoveAndExtraActions.PlayerActions.Shoot.IsPressed() ||
+                 UserInput.instance.shootButtonPressed);
+            Vector2 power = boosted ? wallJumpingBoostPower : wallJumpingPower;
 
-                if (UserInput.instance.playerMoveAndExtraActions.PlayerActions.Shoot.WasPressedThisFrame()
-            || UserInput.instance.shootButtonPressed && wallJumpingCounter > 0f && !Swimming)
-                {
-                    RB.linearVelocity = new Vector2(wallJumpingDirection * wallJumpingBoostPower.x, wallJumpingBoostPower.y);
-                }
-                else
-                {
-                    RB.linearVelocity = new Vector2(wallJumpingDirection * wallJumpingPower.x, wallJumpingPower.y);
-                }
+            isWallJumping = true;
+            isWallSliding = false;
+            wallJumpingCounter = 0f;
+            jumpBufferCounter = 0f;
+            jump = false;
+            RB.linearVelocity = new Vector2(wallJumpingDirection * power.x, power.y);
 
-                if (transform.localScale.x != wallJumpingDirection)
-                {
-                    // Flips the player along the x-axis
-                    transform.localScale = new Vector3(-transform.localScale.x, transform.localScale.y, transform.localScale.z);
-                    facingRight = !facingRight;
-                }
-                Invoke(nameof(StopWallJumping), wallJumpingDuration);
+            if (Mathf.Sign(transform.localScale.x) != wallJumpingDirection)
+            {
+                transform.localScale = new Vector3(-transform.localScale.x, transform.localScale.y, transform.localScale.z);
+                facingRight = !facingRight;
             }
+            CancelInvoke(nameof(StopWallJumping));
+            Invoke(nameof(StopWallJumping), wallJumpingDuration);
         }
     }
 
     private void StopWallJumping()
     {
         isWallJumping = false;
+    }
+
+    private void SetCollidersTrigger(Collider2D[] colliders, bool isTrigger)
+    {
+        if (colliders == null) return;
+        foreach (Collider2D collider in colliders)
+            if (collider != null) collider.isTrigger = isTrigger;
     }
 
     public void PlayerDie()
@@ -1097,23 +924,17 @@ Quando a anima��o de morte estiver completa e o personagem estiver no centro
         if (!isDead)
         {
             isDead = true; 
-            PlayerAnimatorController.instance.PlayDeathAnimation();
+            if (PlayerAnimatorController.instance != null)
+                PlayerAnimatorController.instance.PlayDeathAnimation();
 
             // Desativar o Rigidbody para parar a f�sica
-            RB.simulated = false;
-            RB.linearVelocity = Vector2.zero;
+            if (RB != null) { RB.simulated = false; RB.linearVelocity = Vector2.zero; }
 
             // Defina todos os colisores como Trigger
-            foreach (Collider2D collider in SmallColliders)
-            {
-                collider.isTrigger = true;
-            }
-            foreach (Collider2D collider in BigColliders)
-            {
-                collider.isTrigger = true;
-            }
-            footCollider.isTrigger = true;
-            footCollider2.isTrigger = true;
+            SetCollidersTrigger(SmallColliders, true);
+            SetCollidersTrigger(BigColliders, true);
+            if (footCollider != null) footCollider.isTrigger = true;
+            if (footCollider2 != null) footCollider2.isTrigger = true;
         }
     }
     public void BackToLife()
@@ -1121,22 +942,17 @@ Quando a anima��o de morte estiver completa e o personagem estiver no centro
         if (isDead)
         {
             isDead = false;
-            PlayerAnimatorController.instance.StopDeathAnimation();
+            if (PlayerAnimatorController.instance != null)
+                PlayerAnimatorController.instance.StopDeathAnimation();
 
             // Reativar o Rigidbody para permitir que o personagem seja afetado pela f�sica novamente
-            RB.simulated = true;
+            if (RB != null) RB.simulated = true;
 
             // Defina todos os colisores como Trigger
-            foreach (Collider2D collider in SmallColliders)
-            {
-                collider.isTrigger = false;
-            }
-            foreach (Collider2D collider in BigColliders)
-            {
-                collider.isTrigger = false;
-            }
-            footCollider.isTrigger = false;
-            footCollider2.isTrigger = false;
+            SetCollidersTrigger(SmallColliders, false);
+            SetCollidersTrigger(BigColliders, false);
+            if (footCollider != null) footCollider.isTrigger = false;
+            if (footCollider2 != null) footCollider2.isTrigger = false;
         }
     }
 
@@ -1154,7 +970,8 @@ Quando a anima��o de morte estiver completa e o personagem estiver no centro
         RB.linearVelocity = new Vector2(0, 0);
 
         // Notify animator
-        PlayerAnimatorController.instance.SetFinishState(true);
+        if (PlayerAnimatorController.instance != null)
+            PlayerAnimatorController.instance.SetFinishState(true);
 
         StartCoroutine(FinishMovement(moveRight));
 
@@ -1176,7 +993,8 @@ Quando a anima��o de morte estiver completa e o personagem estiver no centro
 
         // Resto da lógica de finalização
         RB.linearVelocity = Vector2.zero;
-        PlayerAnimatorController.instance.SetFinishState(false);
+        if (PlayerAnimatorController.instance != null)
+            PlayerAnimatorController.instance.SetFinishState(false);
         //UserInput.instance.EnableInput();
     }
     private void DisableOtherSystems()
@@ -1193,7 +1011,8 @@ Quando a anima��o de morte estiver completa e o personagem estiver no centro
     private void OnDrawGizmos()
     {
         Gizmos.color = Color.red;
-        Gizmos.DrawWireCube(groundCheck.position, new Vector3(sizeCapsule.x, sizeCapsule.y, 0.1f));
+        if (groundCheck != null)
+            Gizmos.DrawWireCube(groundCheck.position, new Vector3(sizeCapsule.x, sizeCapsule.y, 0.1f));
 
         // Define o tamanho e a posi��o de origem do raio
         float raycastDistance = 0.5f; // Dist�ncia do raio para detectar a colis�o com a parede
@@ -1207,22 +1026,19 @@ Quando a anima��o de morte estiver completa e o personagem estiver no centro
         Gizmos.color = Color.blue;
 
         // Raio para baixo
-        RaycastHit2D groundHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.down, 0.01f, whatIsHit);
+        if (castOrigin == null) return;
         Gizmos.DrawRay(castOrigin.position, Vector2.down * 0.01f);
         Gizmos.DrawWireCube(castOrigin.position + Vector3.down * 0.01f, new Vector3(castSize.x, 0.01f, castSize.y));
 
         // Raio para cima
-        RaycastHit2D ceilingHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.up, 0.01f, whatIsHit);
         Gizmos.DrawRay(castOrigin.position, Vector2.up * 0.01f);
         Gizmos.DrawWireCube(castOrigin.position + Vector3.up * 0.01f, new Vector3(castSize.x, 0.01f, castSize.y));
 
         // Raio para a esquerda
-        RaycastHit2D leftHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.left, 0.01f, whatIsHit);
         Gizmos.DrawRay(castOrigin.position, Vector2.left * 0.01f);
         Gizmos.DrawWireCube(castOrigin.position + Vector3.left * 0.01f, new Vector3(0.01f, castSize.y, castSize.x));
 
         // Raio para a direita
-        RaycastHit2D rightHit = Physics2D.BoxCast(castOrigin.position, castSize, 0f, Vector2.right, 0.01f, whatIsHit);
         Gizmos.DrawRay(castOrigin.position, Vector2.right * 0.01f);
         Gizmos.DrawWireCube(castOrigin.position + Vector3.right * 0.01f, new Vector3(0.01f, castSize.y, castSize.x));
 
@@ -1230,123 +1046,147 @@ Quando a anima��o de morte estiver completa e o personagem estiver no centro
     #endregion
 
     #region Triggers
+    // Volumes sobrepostos usam contadores: sair de um volume nao desliga o
+    // estado se ainda estivermos dentro de outro do mesmo tipo.
     private void OnTriggerEnter2D(Collider2D collision)
     {
-        if(collision.CompareTag("Ladder"))
+        if (collision.CompareTag("Ladder"))
         {
+            ladderVolumeCount++;
             isOnLadder = true;
         }
         if (collision.gameObject.CompareTag("water"))
         {
+            waterVolumeCount++;
             afterWaterOutside = true;
-            Swimming = true;
             isOnWater = true;
-            //evitar ele afundar;
-            RB.linearDamping = 20f;
-			jump = false;
-			// O jogador est� na �gua, ent�o ajuste sua velocidade de queda
-            RB.linearVelocity = new Vector2(RB.linearVelocity.x, 0f); // Define a velocidade vertical como zero 		 
-			if (canJumpWaterNow <= 0)
+            if (waterVolumeCount == 1 && RB != null)
             {
-                RB.gravityScale = SwimGravity;
+                Swimming = true;
+                jump = false;
+                // Entrada suave: amortece a queda em vez de zerar a velocidade.
+                RB.linearVelocity = new Vector2(RB.linearVelocity.x,
+                    Mathf.Max(RB.linearVelocity.y, -2f));
+                // Damping moderado; a velocity de natacao e controlada no FixedUpdate.
+                RB.linearDamping = Mathf.Max(originalLinearDamping, 1f);
             }
-           // Bubble.Play();
         }
     }
     private void OnTriggerStay2D(Collider2D collision)
     {
         if (collision.gameObject.CompareTag("water"))
         {
-            
-            //if (PlayerAbilities.playerAbilitiesInstance.hasSwimming)
-            //{
-            //    Debug.Log("Water");
-            //    //cameraZoom.ZoomOut();
-            //    isOnWater = true;
-            //    waterTop = false;
-            //    Bubble.Play();
-            //}
-            //cameraZoom.ZoomOut();
             isOnWater = true;
             afterWaterOutside = true;
-            //Bubble.Play();
+            if (waterVolumeCount > 0) Swimming = true;
         }
+        if (collision.CompareTag("Ladder") && ladderVolumeCount > 0)
+            isOnLadder = true;
     }
     private void OnTriggerExit2D(Collider2D collision)
     {
         if (collision.CompareTag("Ladder"))
         {
-            isOnLadder = false;
-            isClimbing = false;
+            ladderVolumeCount = Mathf.Max(0, ladderVolumeCount - 1);
+            if (ladderVolumeCount == 0)
+            {
+                isOnLadder = false;
+                isClimbing = false;
+            }
         }
 
         if (collision.gameObject.CompareTag("water"))
         {
-            //cameraZoom.ZoomIn();
+            waterVolumeCount = Mathf.Max(0, waterVolumeCount - 1);
+            if (waterVolumeCount > 0) return; // ainda dentro de outro volume de agua
+
             isOnWater = false;
             Swimming = false;
-            //Bubble.Stop();
-            RB.gravityScale = normalGravity;
-            RB.linearDamping = 0f;
-            if (canJumpingOutOfWater && canJumpWaterNow == 0)
+            swimBoostHeld = false;
+            if (RB != null)
             {
-                canJumpWaterNow = 1.5f;
-                transform.localRotation = Quaternion.Euler(0, 0, 0);
-                canJumpingOutOfWater = false;
-                RB.linearVelocity = new Vector2(RB.linearVelocity.x, waterJumpForce);
-                waterExitTime = 1f;
+                RB.gravityScale = normalGravity;
+                RB.linearDamping = originalLinearDamping;
+                if (canJumpingOutOfWater && canJumpWaterNow <= 0f)
+                {
+                    canJumpWaterNow = 1.5f;
+                    transform.localRotation = Quaternion.Euler(0, 0, 0);
+                    canJumpingOutOfWater = false;
+                    RB.linearVelocity = new Vector2(RB.linearVelocity.x, waterJumpForce);
+                    waterExitTime = 1f;
+                }
             }
         }
     }
     #endregion
     #region Colliders
+    // Contacto "por cima": normal a apontar para cima (player pousado no objeto).
+    // Tocar de lado/por baixo ja nao conta como estar sobre gelo/sticky/plataforma.
+    private bool HasUpwardContact(Collision2D collision)
+    {
+        for (int i = 0; i < collision.contactCount; i++)
+        {
+            if (collision.GetContact(i).normal.y > 0.5f)
+                return true;
+        }
+        return false;
+    }
+
     private void OnCollisionEnter2D(Collision2D collision)
     {
+        bool onTop = HasUpwardContact(collision);
+        if (!onTop) return;
 
-        if (collision.gameObject.CompareTag("MovingPlatform"))
+        if (collision.gameObject.CompareTag("StickyPlatform"))
         {
-            isOnPlatform = true;
-            currentPlatform = collision.transform;
-            SetPlayerParent(currentPlatform);
-            RB.bodyType = RigidbodyType2D.Kinematic;
-        }
-    }
-    private void OnCollisionStay2D(Collision2D collision)
-    {
-        if (collision.gameObject.tag == "StickyPlatform")
-        {
+            stickyContactCount++;
             isOnStickyPlatform = true;
         }
-        if (collision.gameObject.tag == "IcePlatform")
+        if (collision.gameObject.CompareTag("IcePlatform"))
         {
+            iceContactCount++;
             isOnIcePlatform = true;
         }
         if (collision.gameObject.CompareTag("MovingPlatform"))
         {
-            // Força o parenting se estiver se movendo verticalmente
-            if (Mathf.Abs(collision.rigidbody.linearVelocity.y) > 5f &&
-                transform.parent != collision.transform)
-            {
-                transform.SetParent(collision.transform);
-            }
+            // Sem parenting nem Kinematic: a velocidade da plataforma e somada
+            // no FixedUpdate, o que nao distorce escala/rotacao nem anula saltos.
+            isOnPlatform = true;
+            currentPlatform = collision.transform;
+            platform = collision.rigidbody; // pode ser null; usos estao protegidos
         }
-
+    }
+    private void OnCollisionStay2D(Collision2D collision)
+    {
+        if (!HasUpwardContact(collision)) return;
+        if (collision.gameObject.CompareTag("StickyPlatform") && stickyContactCount > 0)
+            isOnStickyPlatform = true;
+        if (collision.gameObject.CompareTag("IcePlatform") && iceContactCount > 0)
+            isOnIcePlatform = true;
+        if (collision.gameObject.CompareTag("MovingPlatform"))
+        {
+            isOnPlatform = true;
+            currentPlatform = collision.transform;
+            platform = collision.rigidbody;
+        }
     }
     private void OnCollisionExit2D(Collision2D collision)
     {
-        if (collision.gameObject.tag == "StickyPlatform")
+        if (collision.gameObject.CompareTag("StickyPlatform"))
         {
-            isOnStickyPlatform = false;
+            stickyContactCount = Mathf.Max(0, stickyContactCount - 1);
+            isOnStickyPlatform = stickyContactCount > 0;
         }
-        if (collision.gameObject.tag == "IcePlatform")
+        if (collision.gameObject.CompareTag("IcePlatform"))
         {
-            isOnIcePlatform = false;
+            iceContactCount = Mathf.Max(0, iceContactCount - 1);
+            isOnIcePlatform = iceContactCount > 0;
         }
         if (collision.transform == currentPlatform)
         {
             isOnPlatform = false;
-            transform.SetParent(originalParent);
             currentPlatform = null;
+            platform = null;
         }
     }
     #endregion
