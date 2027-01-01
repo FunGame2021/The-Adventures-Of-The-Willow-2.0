@@ -84,8 +84,8 @@ CapsuleCollider2D:
   m_UsedByEffector: 0
   m_CompositeOperation: 0
   m_CompositeOrder: 0
-  m_Offset: {x: -0.07455164, y: -0.014954448}
-  m_Size: {x: 0.48498738, y: 0.9742911}
+  m_Offset: {x: -0.07, y: -0.02}
+  m_Size: {x: 0.48, y: 0.98}
   m_Direction: 0
 --- !u!61 &3876583545862505583
 BoxCollider2D:
@@ -121,7 +121,7 @@ BoxCollider2D:
   m_UsedByEffector: 0
   m_CompositeOperation: 0
   m_CompositeOrder: 0
-  m_Offset: {x: -0.06439775, y: -0.2565752}
+  m_Offset: {x: -0.07, y: -0.27}
   m_SpriteTilingProperty:
     border: {x: 0, y: 0, z: 0, w: 0}
     pivot: {x: 0, y: 0}
@@ -131,8 +131,8 @@ BoxCollider2D:
     drawMode: 0
     adaptiveTiling: 0
   m_AutoTiling: 0
-  m_Size: {x: 0.46273732, y: 0.46026212}
-  m_EdgeRadius: 0
+  m_Size: {x: 0.4, y: 0.42}
+  m_EdgeRadius: 0.02
 --- !u!61 &3889837068287469320
 BoxCollider2D:
   m_ObjectHideFlags: 0
@@ -167,7 +167,7 @@ BoxCollider2D:
   m_UsedByEffector: 0
   m_CompositeOperation: 0
   m_CompositeOrder: 0
-  m_Offset: {x: -0.0700305, y: -0.26281196}
+  m_Offset: {x: -0.07, y: -0.27}
   m_SpriteTilingProperty:
     border: {x: 0, y: 0, z: 0, w: 0}
     pivot: {x: 0, y: 0}
@@ -177,8 +177,8 @@ BoxCollider2D:
     drawMode: 0
     adaptiveTiling: 0
   m_AutoTiling: 0
-  m_Size: {x: 0.44641978, y: 0.4529028}
-  m_EdgeRadius: 0
+  m_Size: {x: 0.4, y: 0.42}
+  m_EdgeRadius: 0.02
 --- !u!70 &1622869368492588601
 CapsuleCollider2D:
   m_ObjectHideFlags: 0
@@ -213,8 +213,8 @@ CapsuleCollider2D:
   m_UsedByEffector: 0
   m_CompositeOperation: 0
   m_CompositeOrder: 0
-  m_Offset: {x: -0.07641414, y: 0.07999998}
-  m_Size: {x: 0.48302907, y: 1.1}
+  m_Offset: {x: -0.07, y: 0.06}
+  m_Size: {x: 0.48, y: 1.14}
   m_Direction: 0
 --- !u!70 &1952163072232265785
 CapsuleCollider2D:
@@ -250,8 +250,8 @@ CapsuleCollider2D:
   m_UsedByEffector: 0
   m_CompositeOperation: 0
   m_CompositeOrder: 0
-  m_Offset: {x: -0.053553496, y: -0.48823074}
-  m_Size: {x: 0.5160659, y: 0.051525183}
+  m_Offset: {x: -0.07, y: -0.45}
+  m_Size: {x: 0.48, y: 0.12}
   m_Direction: 1
 --- !u!50 &6915230460424986886
 Rigidbody2D:
@@ -267,9 +267,9 @@ Rigidbody2D:
   m_UseAutoMass: 0
   m_Mass: 1
   m_LinearDamping: 0
-  m_AngularDamping: 0.05
-  m_GravityScale: 5
-  m_Material: {fileID: 0}
+  m_AngularDamping: 0
+  m_GravityScale: 2
+  m_Material: {fileID: 6200000, guid: 7cd774f1cab18954ab27d36691ceb528, type: 2}
   m_IncludeLayers:
     serializedVersion: 2
     m_Bits: 0
@@ -277,7 +277,7 @@ Rigidbody2D:
     serializedVersion: 2
     m_Bits: 0
   m_Interpolate: 1
-  m_SleepingMode: 1
+  m_SleepingMode: 0
   m_CollisionDetection: 1
   m_Constraints: 4
 --- !u!114 &4689494071450728107
@@ -296,9 +296,9 @@ MonoBehaviour:
   moveSpeed: 3.5
   speedChangeSmoothTime: 0.5
   boostSpeed: 4.4
-  isGrounded: 1
+  isGrounded: 0
   groundCheck: {fileID: 8908717514910039223}
-  sizeCapsule: {x: 0.37, y: 0.14}
+  sizeCapsule: {x: 0.42, y: 0.14}
   angleCapsule: 0
   whatIsGround:
     serializedVersion: 2
@@ -306,7 +306,7 @@ MonoBehaviour:
   jumpPower: 4
   fallMultiplier: 1
   jumpMultiplier: 3
-  jumpTime: 0.5
+  jumpTime: 0.4
   normalJumpTime: 0.4
   boostedJumpTime: 0.5
   coyoteTime: 0.2
@@ -314,7 +314,7 @@ MonoBehaviour:
   RB: {fileID: 6915230460424986886}
   facingRight: 0
   sameGravityPlayer: 2
-  stopPlayer: 1
+  stopPlayer: 0
   autoMoveSpeed: 1.5
   withFriction2: {fileID: 6200000, guid: 595eda60619f16a44bcfbfd5835da178, type: 2}
   withFriction: {fileID: 6200000, guid: 7524e06eb6bccd4419520e0c475e6243, type: 2}
@@ -323,16 +323,16 @@ MonoBehaviour:
   whatIsWall:
     serializedVersion: 2
     m_Bits: 536870912
-  rayDistance: 0.2
+  rayDistance: 0.12
   isWallSliding: 0
   wallSlidingSpeed: 0.3
   isWallJumping: 0
-  wallJumpingDirection: 1
+  wallJumpingDirection: -1
   wallJumpingTime: 0.5
   wallJumpingCounter: 0
   wallJumpingDuration: 0.5
-  wallJumpingPower: {x: 3000, y: 15}
-  wallJumpingBoostPower: {x: 3000, y: 17}
+  wallJumpingPower: {x: 5, y: 15}
+  wallJumpingBoostPower: {x: 5, y: 17}
   upSpeed: 3
   moveInputUp: 0
   isOnLadder: 0
@@ -349,7 +349,7 @@ MonoBehaviour:
   SwimBoostSpeed: 8
   afterWaterOutside: 0
   castOrigin: {fileID: 5192782855542571540}
-  castSize: {x: 0.9, y: 1.35}
+  castSize: {x: 0.48, y: 1.14}
   whatIsHit:
     serializedVersion: 2
     m_Bits: 67108928
@@ -364,9 +364,9 @@ MonoBehaviour:
   footCollider: {fileID: 1952163072232265785}
   footCollider2: {fileID: 7136093794938499027}
   KnockBack: 0
-  KnockBackCount: 0.3
+  KnockBackCount: 0
   KnockBackLength: 0
-  KnockFromRight: 1
+  KnockFromRight: 0
   deathAnimationDuration: 2
   whatIsMovingPlatform:
     serializedVersion: 2
@@ -382,10 +382,25 @@ MonoBehaviour:
   Bubble: {fileID: 7601891823785844162}
   WindParticles: {fileID: 0}
   WaterParticles: {fileID: 7540263773543752031}
-  finishJumpForce: 12
+  finishJumpForce: 4
   finishWalkSpeed: 2
-  finishGravity: 3
+  finishGravity: 2
   isFinishing: 0
+  jumpBufferTime: 0.12
+  groundAcceleration: 50
+  groundDeceleration: 60
+  airAcceleration: 30
+  airDeceleration: 8
+  turnAccelerationMultiplier: 1.8
+  fallGravityMultiplier: 1.35
+  apexHangThreshold: 1.5
+  apexGravityFactor: 0.35
+  maxFallSpeed: 14
+  wallJumpMaxHorizontalSpeed: 5
+  swimAcceleration: 18
+  swimDrag: 2.5
+  waterEntryDamping: 0.35
+  waterCheckRadius: 0.2
 --- !u!114 &7153235750983776138
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -406,7 +421,9 @@ MonoBehaviour:
   - Idle2
   - Idle3
   fallSpeedThreshold: -1
-  groundCheckDistance: 1.5
+  groundCheckDistance: 0.65
+  walkReferenceSpeed: 3.5
+  swimReferenceSpeed: 5
   groundLayer:
     serializedVersion: 2
     m_Bits: 201326784
@@ -580,7 +597,7 @@ Transform:
   m_GameObject: {fileID: 1224876652892615532}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -0.087, y: -0.517, z: 0}
+  m_LocalPosition: {x: -0.07, y: -0.52, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -611,7 +628,7 @@ Transform:
   m_GameObject: {fileID: 1525152428552981004}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -0.103, y: -0.063, z: 0}
+  m_LocalPosition: {x: -0.07, y: 0.06, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -693,7 +710,7 @@ SpriteRenderer:
   m_AutoUVMaxAngle: 89
   m_LightmapParameters: {fileID: 0}
   m_SortingLayerID: -105610191
-  m_SortingLayer: 5
+  m_SortingLayer: 13
   m_SortingOrder: 0
   m_Sprite: {fileID: 21300000, guid: 67beb56a212d2ee44bb5f7c74d09d771, type: 3}
   m_Color: {r: 1, g: 1, b: 1, a: 1}
@@ -834,7 +851,7 @@ Transform:
   m_GameObject: {fileID: 3124492366508821693}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -0.132, y: -0.511, z: 0}
+  m_LocalPosition: {x: -0.07, y: -0.44, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -929,7 +946,7 @@ Transform:
   m_GameObject: {fileID: 5860310982953624435}
   serializedVersion: 2
   m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
-  m_LocalPosition: {x: 0.229, y: -0.302, z: 0}
+  m_LocalPosition: {x: 0.24, y: -0.2, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -960,7 +977,7 @@ Transform:
   m_GameObject: {fileID: 6080282953397060324}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0.216, y: -0.257, z: 0}
+  m_LocalPosition: {x: 0.19, y: -0.1, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -1008,7 +1025,7 @@ CapsuleCollider2D:
   m_Enabled: 1
   serializedVersion: 3
   m_Density: 1
-  m_Material: {fileID: 0}
+  m_Material: {fileID: 6200000, guid: 7cd774f1cab18954ab27d36691ceb528, type: 2}
   m_IncludeLayers:
     serializedVersion: 2
     m_Bits: 0
@@ -1032,8 +1049,8 @@ CapsuleCollider2D:
   m_UsedByEffector: 0
   m_CompositeOperation: 0
   m_CompositeOrder: 0
-  m_Offset: {x: -0.04105301, y: -0.5383984}
-  m_Size: {x: 0.6601698, y: 0.14812125}
+  m_Offset: {x: -0.07, y: -0.53}
+  m_Size: {x: 0.54, y: 0.16}
   m_Direction: 1
 --- !u!1001 &5267606375582088119
 PrefabInstance:
@@ -1049,11 +1066,11 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5753174423931515930, guid: 6af9440fbc1c19344b629c1dab6ee350, type: 3}
       propertyPath: m_LocalPosition.x
-      value: -0.188
+      value: -0.07
       objectReference: {fileID: 0}
     - target: {fileID: 5753174423931515930, guid: 6af9440fbc1c19344b629c1dab6ee350, type: 3}
       propertyPath: m_LocalPosition.y
-      value: -0.49
+      value: -0.5
       objectReference: {fileID: 0}
     - target: {fileID: 5753174423931515930, guid: 6af9440fbc1c19344b629c1dab6ee350, type: 3}
       propertyPath: m_LocalPosition.z
@@ -1116,11 +1133,11 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8594147141771352710, guid: 1c542680e86ddea4ca684d10eb1c0280, type: 3}
       propertyPath: m_LocalPosition.x
-      value: 0.252
+      value: 0.1
       objectReference: {fileID: 0}
     - target: {fileID: 8594147141771352710, guid: 1c542680e86ddea4ca684d10eb1c0280, type: 3}
       propertyPath: m_LocalPosition.y
-      value: 0.188
+      value: 0.35
       objectReference: {fileID: 0}
     - target: {fileID: 8594147141771352710, guid: 1c542680e86ddea4ca684d10eb1c0280, type: 3}
       propertyPath: m_LocalPosition.z

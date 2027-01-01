@@ -5,7 +5,7 @@ using UnityEngine.InputSystem;
 using FMOD.Studio;
 using Touch = UnityEngine.InputSystem.EnhancedTouch.Touch;
 
-// Player v3: movimentacao estilo Mario (aceleracao/desaceleracao, coyote,
+// Player v3/v4: movimentacao estilo Mario (aceleracao/desaceleracao, coyote,
 // jump buffer, salto variavel, queda mais pesada com hang no apice) e
 // natacao estilo Ori (velocity do Rigidbody, drag, rotacao suave), mantendo
 // altura do salto, velocidades e todos os movimentos originais.
@@ -224,6 +224,8 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private float swimAcceleration = 18f;
     [SerializeField] private float swimDrag = 2.5f;
     [SerializeField] private float waterEntryDamping = 0.35f;
+    // Raio do detetor de agua (posicao no prefab, junto aos pes).
+    [SerializeField] private float waterCheckRadius = 0.2f;
     #endregion
 
     // Estado interno v3
@@ -479,7 +481,8 @@ public class PlayerController : MonoBehaviour
         touchingWall = IsCollidingWithWall();
         touchingNormalWall = IsCollidingWithNormalWall();
         isTouchingWater = waterCheck != null
-            && Physics2D.OverlapCircle(waterCheck.position, 0.2f, whatIsWater) != null;
+            && Physics2D.OverlapCircle(waterCheck.position,
+                Mathf.Max(0.01f, waterCheckRadius), whatIsWater) != null;
 
         isOnIcePlatform = iceContacts.Count > 0;
         isOnStickyPlatform = stickyContacts.Count > 0;
@@ -745,7 +748,9 @@ public class PlayerController : MonoBehaviour
                 return;
         }
 
-        RB.gravityScale = normalGravity;
+        RB.gravityScale = isFinishing && finishGravity > 0f
+            ? finishGravity
+            : normalGravity;
 
         // Impulso ascendente original enquanto segura o salto: e isto que
         // define a altura (2.31u normal / 2.91u boost com os valores do
@@ -863,8 +868,9 @@ public class PlayerController : MonoBehaviour
 
     private bool HasHeadroomToGrow()
     {
-        // Corpo grande: topo ~+0.63; pequeno: ~+0.47. Verificar a faixa
-        // entre os dois topos na largura do corpo.
+        // Corpo grande: topo +0.63; pequeno: +0.47 (prefab v4, sola
+        // comum -0.51, largura 0.48). Verificar a faixa entre os dois
+        // topos numa largura ligeiramente menor que a do corpo.
         Vector2 center = (Vector2)transform.position + new Vector2(-0.07f, 0.55f);
         Vector2 size = new Vector2(0.44f, 0.34f);
         return Physics2D.OverlapBox(center, size, 0f, whatIsGround | whatIsWall) == null;
@@ -877,23 +883,16 @@ public class PlayerController : MonoBehaviour
         appliedSmallState = small;
         sizeStateInitialized = true;
 
+        // A geometria vive no prefab (fonte de verdade): colliders
+        // grande/pequeno, pes e sizeCapsule nao sao sobrescritos em
+        // runtime. Aqui so se troca qual o conjunto ativo.
         if (small)
         {
-            sizeCapsule = new Vector2(0.37f, 0.14f);
-            if (footCollider != null)
-                footCollider.size = new Vector2(0.33f, footCollider.size.y);
-            if (footCollider2 != null)
-                footCollider2.size = new Vector2(0.35f, footCollider2.size.y);
             SetCollidersEnabled(BigColliders, false);
             SetCollidersEnabled(SmallColliders, true);
         }
         else
         {
-            sizeCapsule = new Vector2(0.55f, 0.14f);
-            if (footCollider != null)
-                footCollider.size = new Vector2(0.5945079f, footCollider.size.y);
-            if (footCollider2 != null)
-                footCollider2.size = new Vector2(0.5929367f, footCollider2.size.y);
             SetCollidersEnabled(SmallColliders, false);
             SetCollidersEnabled(BigColliders, true);
         }
@@ -1231,8 +1230,11 @@ public class PlayerController : MonoBehaviour
     private IEnumerator FinishMovement(bool moveRight)
     {
         EnableAutoMovement();
-        AutoJump(4f);
-        yield return AutoMove(2f, moveRight, 6f);
+        // Valores do prefab (finishJumpForce=4, finishWalkSpeed=2,
+        // finishGravity=2 = gravidade normal): mesmo comportamento
+        // que os hardcoded anteriores, agora afinavel no Inspector.
+        AutoJump(finishJumpForce > 0f ? finishJumpForce : 4f);
+        yield return AutoMove(finishWalkSpeed > 0f ? finishWalkSpeed : 2f, moveRight, 6f);
         yield return null;
 
         DisableAutoMovement();
@@ -1435,7 +1437,8 @@ public class PlayerController : MonoBehaviour
         if (waterCheck != null)
         {
             Gizmos.color = Color.blue;
-            Gizmos.DrawWireSphere(waterCheck.position, 0.2f);
+            Gizmos.DrawWireSphere(waterCheck.position,
+                Mathf.Max(0.01f, waterCheckRadius));
         }
         if (castOrigin != null)
         {
