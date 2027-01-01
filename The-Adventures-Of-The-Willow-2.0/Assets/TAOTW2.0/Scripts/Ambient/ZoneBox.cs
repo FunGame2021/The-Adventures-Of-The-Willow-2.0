@@ -1,5 +1,10 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
 using Bundos.WaterSystem;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
 #if UNITY_EDITOR
 using UnityEditor;
 #endif
@@ -63,6 +68,13 @@ public class ZoneBox : MonoBehaviour
     [Tooltip("Cor do corpo da agua (multiplica a textura existente).")]
     public Color corDoCorpo = Color.white;
 
+    [Header("Editor do jogo (LevelEditor)")]
+    [Tooltip("Ligado no prefab de representacao do editor de niveis: mostra a caixa colorida, nao gera agua e abre a caixa de edicao com mover objetos + botao direito.")]
+    public bool representacaoEditor;
+
+    [Tooltip("Quadrado colorido da representacao no editor do jogo.")]
+    public GameObject quadradoEditor;
+
     [Header("Referências (já ligadas no prefab)")]
     public GameObject corpoAgua;
     public GameObject superficieAgua;
@@ -86,6 +98,12 @@ public class ZoneBox : MonoBehaviour
     private RenderTexture texturaReflexo;
     private Material materialSuperficieInstancia;
     private bool tamanhoAbsorvido;
+    private GameObject painelEdicao;
+    private float ultimoCliqueEsquerdo = -10f;
+    private float inicioToque;
+    private bool toqueLongoDisparado;
+    private Vector3 ultimaPosicaoGuardada;
+    private float proximaVerificacaoPosicao;
 
     private Vector2 TamanhoEfetivo
     {
@@ -102,15 +120,32 @@ public class ZoneBox : MonoBehaviour
 
     private void Awake()
     {
-        if (Application.isPlaying)
+        if (representacaoEditor)
+        {
+            // Representacao no editor de niveis do jogo: recuperar
+            // tipo/opcoes guardados e mostrar so a caixa colorida.
+            RestaurarDadosGuardados();
+            AplicarRepresentacaoEditor();
+            ultimaPosicaoGuardada = transform.position;
+        }
+        else if (Application.isPlaying)
+        {
+            // Ao jogar/testar um nivel do editor, recuperar o
+            // tipo/opcoes escolhidos na caixa de edicao. Nas cenas
+            // normais do jogo vale o que esta no Inspector/prefab.
+            string cena = UnityEngine.SceneManagement.SceneManager
+                .GetActiveScene().name;
+            if (cena.Contains("LevelEditor"))
+                RestaurarDadosGuardados();
             AplicarRuntime();
+        }
         else
             AplicarEditor();
     }
 
     private void OnEnable()
     {
-        if (!Application.isPlaying)
+        if (!Application.isPlaying && !representacaoEditor)
             AplicarEditor();
     }
 
@@ -118,7 +153,7 @@ public class ZoneBox : MonoBehaviour
     {
         tamanho.x = Mathf.Max(0.5f, tamanho.x);
         tamanho.y = Mathf.Max(0.5f, tamanho.y);
-        if (!Application.isPlaying)
+        if (!Application.isPlaying && !representacaoEditor)
             AplicarEditor();
     }
 
@@ -349,6 +384,499 @@ public class ZoneBox : MonoBehaviour
 
         cameraReflexo.targetTexture = texturaReflexo;
         cameraReflexo.enabled = true;
+    }
+
+
+    // ---------- Editor do jogo (LevelEditor) ----------
+
+    // Aplica tipo/tamanho/opcoes de uma vez (caixa de edicao do editor
+    // do jogo ou codigo). O tamanho e codificado na escala do objeto
+    // (tamanho base 10x4 x escala), porque e a escala que o editor de
+    // niveis guarda/carrega genericamente para cada objeto colocado.
+    public void AplicarConfiguracao(TipoDeZona novoTipo, Vector2 novoTamanho,
+        bool novoReflexo, bool novasOndas, Color novaCor)
+    {
+        tipoDeZona = novoTipo;
+        reflexoNoTopo = novoReflexo;
+        ondasAnimadas = novasOndas;
+        corDoCorpo = novaCor;
+        novoTamanho.x = Mathf.Max(0.5f, novoTamanho.x);
+        novoTamanho.y = Mathf.Max(0.5f, novoTamanho.y);
+        transform.localScale = new Vector3(
+            novoTamanho.x / Mathf.Max(0.5f, tamanho.x),
+            novoTamanho.y / Mathf.Max(0.5f, tamanho.y), 1f);
+
+        if (representacaoEditor)
+        {
+            AplicarRepresentacaoEditor();
+            GuardarDados();
+        }
+        else if (Application.isPlaying)
+        {
+            tamanhoAbsorvido = false;
+            AplicarRuntime();
+        }
+        else
+            AplicarEditor();
+    }
+
+    private void AplicarRepresentacaoEditor()
+    {
+        // Como o Trigger do editor: raiz com tag "GameObject" para a
+        // ferramenta de mover/selecionar a tratar como objeto do nivel,
+        // collider solido do tamanho da caixa para apanhar cliques.
+        gameObject.tag = "GameObject";
+        gameObject.layer = LayerDefault;
+        if (caixaCollider == null)
+            caixaCollider = GetComponent<BoxCollider2D>();
+        if (caixaCollider != null)
+        {
+            caixaCollider.isTrigger = false;
+            caixaCollider.size = tamanho;
+            caixaCollider.offset = Vector2.zero;
+        }
+        if (corpoAgua != null) corpoAgua.SetActive(false);
+        if (superficieAgua != null) superficieAgua.SetActive(false);
+        if (cameraReflexo != null) cameraReflexo.enabled = false;
+
+        if (quadradoEditor != null)
+        {
+            quadradoEditor.SetActive(true);
+            quadradoEditor.transform.localPosition = Vector3.zero;
+            quadradoEditor.transform.localScale =
+                new Vector3(tamanho.x, tamanho.y, 1f);
+            SpriteRenderer rendererQuadrado =
+                quadradoEditor.GetComponent<SpriteRenderer>();
+            if (rendererQuadrado != null)
+            {
+                Color cor = CorDaZona();
+                cor.a = 0.45f;
+                rendererQuadrado.color = cor;
+            }
+        }
+    }
+
+    private bool ModoMoverObjetosAtivo()
+    {
+        // Mesmo interruptor dos outros objetos: o botao de
+        // selecionar/mover do editor (isActiveSelectPoint).
+        return LevelEditorManager.instance != null &&
+               LevelEditorManager.instance.isActiveSelectPoint;
+    }
+
+    private bool PonteiroSobreCaixa(Vector2 posicaoEcra)
+    {
+        Camera camara = Camera.main;
+        if (camara == null || caixaCollider == null)
+            return false;
+        Vector3 mundo = camara.ScreenToWorldPoint(
+            new Vector3(posicaoEcra.x, posicaoEcra.y,
+                        -camara.transform.position.z));
+        return caixaCollider.bounds.Contains(
+            new Vector3(mundo.x, mundo.y, caixaCollider.bounds.center.z));
+    }
+
+    private void Update()
+    {
+        if (!representacaoEditor || painelEdicao != null)
+            return;
+
+        // Se a caixa foi movida com a ferramenta de mover, atualizar
+        // a posicao guardada para o tipo/opcoes a acompanharem.
+        if (Time.time >= proximaVerificacaoPosicao)
+        {
+            proximaVerificacaoPosicao = Time.time + 1f;
+            if (Vector3.Distance(transform.position,
+                    ultimaPosicaoGuardada) > 0.01f)
+                GuardarDados();
+        }
+
+        // Gesto principal, igual ao dos outros objetos: ligar o
+        // "mover objetos" e clicar com o botao direito na caixa.
+        if (Input.GetMouseButtonDown(1) && ModoMoverObjetosAtivo() &&
+            PonteiroSobreCaixa(Input.mousePosition))
+        {
+            AbrirCaixaEdicao();
+            return;
+        }
+
+        // Equivalentes dos seletores existentes (doubleTap/hold):
+        // duplo clique esquerdo e toque longo, tambem em modo mover.
+        if (Input.GetMouseButtonDown(0) && ModoMoverObjetosAtivo() &&
+            PonteiroSobreCaixa(Input.mousePosition))
+        {
+            if (Time.time - ultimoCliqueEsquerdo <= 0.3f)
+            {
+                AbrirCaixaEdicao();
+                return;
+            }
+            ultimoCliqueEsquerdo = Time.time;
+        }
+
+        if (Input.touchCount == 1 && ModoMoverObjetosAtivo())
+        {
+            Touch toque = Input.GetTouch(0);
+            if (toque.phase == TouchPhase.Began &&
+                PonteiroSobreCaixa(toque.position))
+            {
+                inicioToque = Time.time;
+                toqueLongoDisparado = false;
+            }
+            else if (toque.phase == TouchPhase.Stationary &&
+                     !toqueLongoDisparado &&
+                     Time.time - inicioToque >= 1.5f &&
+                     PonteiroSobreCaixa(toque.position))
+            {
+                toqueLongoDisparado = true;
+                AbrirCaixaEdicao();
+            }
+        }
+    }
+
+    // ---------- Caixa de edicao (UI construida em codigo) ----------
+
+    private static Font FontePainel()
+    {
+        Font fonte = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        if (fonte == null)
+            fonte = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        return fonte;
+    }
+
+    private Text CriarTexto(Transform pai, string texto, int tamanhoFonte,
+        Vector2 posicao, Vector2 tamanhoCaixa, TextAnchor alinhamento)
+    {
+        GameObject objeto = new GameObject("Texto", typeof(RectTransform));
+        objeto.transform.SetParent(pai, false);
+        RectTransform rect = objeto.GetComponent<RectTransform>();
+        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = posicao;
+        rect.sizeDelta = tamanhoCaixa;
+        Text componente = objeto.AddComponent<Text>();
+        componente.font = FontePainel();
+        componente.fontSize = tamanhoFonte;
+        componente.alignment = alinhamento;
+        componente.color = Color.white;
+        componente.text = texto;
+        return componente;
+    }
+
+    private Button CriarBotao(Transform pai, string texto, Vector2 posicao,
+        Vector2 tamanhoCaixa, UnityEngine.Events.UnityAction acao)
+    {
+        GameObject objeto = new GameObject("Botao", typeof(RectTransform));
+        objeto.transform.SetParent(pai, false);
+        RectTransform rect = objeto.GetComponent<RectTransform>();
+        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = posicao;
+        rect.sizeDelta = tamanhoCaixa;
+        Image imagem = objeto.AddComponent<Image>();
+        imagem.color = new Color(0.25f, 0.45f, 0.75f, 1f);
+        Button botao = objeto.AddComponent<Button>();
+        botao.targetGraphic = imagem;
+        if (acao != null)
+            botao.onClick.AddListener(acao);
+        CriarTexto(objeto.transform, texto, 20, Vector2.zero, tamanhoCaixa,
+            TextAnchor.MiddleCenter);
+        return botao;
+    }
+
+    private string NomeTipo(TipoDeZona tipo)
+    {
+        switch (tipo)
+        {
+            case TipoDeZona.Agua: return "Água (piscina)";
+            case TipoDeZona.Escada: return "Escada";
+            case TipoDeZona.Gelo: return "Gelo";
+            case TipoDeZona.Peganhento: return "Peganhento";
+            case TipoDeZona.Plataforma: return "Plataforma";
+            case TipoDeZona.MorteImediata: return "Morte imediata";
+            default: return tipo.ToString();
+        }
+    }
+
+    private void AbrirCaixaEdicao()
+    {
+        if (painelEdicao != null)
+            return;
+        if (FindFirstObjectByType<EventSystem>() == null)
+        {
+            GameObject eventos = new GameObject("EventSystem",
+                typeof(EventSystem), typeof(StandaloneInputModule));
+            eventos.transform.SetParent(transform, false);
+        }
+
+        painelEdicao = new GameObject("CaixaEdicaoZoneBox",
+            typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler),
+            typeof(GraphicRaycaster));
+        Canvas canvas = painelEdicao.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 1000;
+        painelEdicao.GetComponent<CanvasScaler>().uiScaleMode =
+            CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        painelEdicao.GetComponent<CanvasScaler>().referenceResolution =
+            new Vector2(1920f, 1080f);
+
+        GameObject fundo = new GameObject("Fundo", typeof(RectTransform));
+        fundo.transform.SetParent(painelEdicao.transform, false);
+        RectTransform rectFundo = fundo.GetComponent<RectTransform>();
+        rectFundo.anchorMin = rectFundo.anchorMax = new Vector2(0.5f, 0.5f);
+        rectFundo.sizeDelta = new Vector2(560f, 620f);
+        fundo.AddComponent<Image>().color =
+            new Color(0.08f, 0.1f, 0.16f, 0.95f);
+        Transform painel = fundo.transform;
+
+        CriarTexto(painel, "Caixa de Zona / Piscina", 30,
+            new Vector2(0f, 260f), new Vector2(520f, 50f),
+            TextAnchor.MiddleCenter);
+
+        Text textoTipo = CriarTexto(painel, "", 24,
+            new Vector2(0f, 195f), new Vector2(520f, 45f),
+            TextAnchor.MiddleCenter);
+        Text textoTamanho = CriarTexto(painel, "", 24,
+            new Vector2(0f, 105f), new Vector2(520f, 45f),
+            TextAnchor.MiddleCenter);
+        Text textoReflexo = null;
+        Text textoOndas = null;
+        Text textoCor = null;
+
+        Action atualizar = () =>
+        {
+            Vector2 efetivo = TamanhoEfetivo;
+            textoTipo.text = "Tipo: " + NomeTipo(tipoDeZona);
+            textoTamanho.text = "Tamanho: " + efetivo.x.ToString("0.#") +
+                " x " + efetivo.y.ToString("0.#");
+            if (textoReflexo != null)
+                textoReflexo.text = "Reflexo no topo: " +
+                    (reflexoNoTopo ? "Ligado" : "Desligado");
+            if (textoOndas != null)
+                textoOndas.text = "Ondas: " +
+                    (ondasAnimadas ? "Ligadas" : "Desligadas");
+            if (textoCor != null)
+                textoCor.text = "Cor da água: " + NomeCor(corDoCorpo);
+        };
+
+        CriarBotao(painel, "<", new Vector2(-200f, 140f),
+            new Vector2(70f, 55f), () =>
+            {
+                int total = Enum.GetValues(typeof(TipoDeZona)).Length;
+                AplicarConfiguracao(
+                    (TipoDeZona)(((int)tipoDeZona + total - 1) % total),
+                    TamanhoEfetivo, reflexoNoTopo, ondasAnimadas, corDoCorpo);
+                atualizar();
+            });
+        CriarBotao(painel, ">", new Vector2(200f, 140f),
+            new Vector2(70f, 55f), () =>
+            {
+                int total = Enum.GetValues(typeof(TipoDeZona)).Length;
+                AplicarConfiguracao(
+                    (TipoDeZona)(((int)tipoDeZona + 1) % total),
+                    TamanhoEfetivo, reflexoNoTopo, ondasAnimadas, corDoCorpo);
+                atualizar();
+            });
+
+        // Largura / altura em passos de 0,5 unidades.
+        string[] rotulos = { "Largura -", "Largura +", "Altura -", "Altura +" };
+        for (int i = 0; i < 4; i++)
+        {
+            int indice = i;
+            CriarBotao(painel, rotulos[i],
+                new Vector2(i % 2 == 0 ? -140f : 140f, i < 2 ? 45f : -25f),
+                new Vector2(240f, 55f), () =>
+                {
+                    Vector2 novo = TamanhoEfetivo;
+                    if (indice == 0) novo.x -= 0.5f;
+                    if (indice == 1) novo.x += 0.5f;
+                    if (indice == 2) novo.y -= 0.5f;
+                    if (indice == 3) novo.y += 0.5f;
+                    AplicarConfiguracao(tipoDeZona, novo, reflexoNoTopo,
+                        ondasAnimadas, corDoCorpo);
+                    atualizar();
+                });
+        }
+
+        textoReflexo = CriarTexto(painel, "", 22,
+            new Vector2(-90f, -105f), new Vector2(340f, 45f),
+            TextAnchor.MiddleLeft);
+        CriarBotao(painel, "Alternar", new Vector2(190f, -105f),
+            new Vector2(150f, 50f), () =>
+            {
+                AplicarConfiguracao(tipoDeZona, TamanhoEfetivo,
+                    !reflexoNoTopo, ondasAnimadas, corDoCorpo);
+                atualizar();
+            });
+
+        textoOndas = CriarTexto(painel, "", 22,
+            new Vector2(-90f, -170f), new Vector2(340f, 45f),
+            TextAnchor.MiddleLeft);
+        CriarBotao(painel, "Alternar", new Vector2(190f, -170f),
+            new Vector2(150f, 50f), () =>
+            {
+                AplicarConfiguracao(tipoDeZona, TamanhoEfetivo,
+                    reflexoNoTopo, !ondasAnimadas, corDoCorpo);
+                atualizar();
+            });
+
+        textoCor = CriarTexto(painel, "", 22,
+            new Vector2(-90f, -235f), new Vector2(340f, 45f),
+            TextAnchor.MiddleLeft);
+        CriarBotao(painel, "Mudar", new Vector2(190f, -235f),
+            new Vector2(150f, 50f), () =>
+            {
+                AplicarConfiguracao(tipoDeZona, TamanhoEfetivo,
+                    reflexoNoTopo, ondasAnimadas, ProximaCor(corDoCorpo));
+                atualizar();
+            });
+
+        atualizar();
+        CriarBotao(painel, "Fechar", new Vector2(0f, -290f + 35f),
+            new Vector2(220f, 55f), FecharCaixaEdicao);
+        // Fundo um pouco mais alto para caber o botao Fechar.
+        rectFundo.sizeDelta = new Vector2(560f, 660f);
+    }
+
+    private void FecharCaixaEdicao()
+    {
+        GuardarDados();
+        if (painelEdicao != null)
+            Destroy(painelEdicao);
+        painelEdicao = null;
+    }
+
+    private static readonly Color[] CoresAgua =
+    {
+        Color.white,
+        new Color(0.6f, 0.85f, 1f, 1f),
+        new Color(0.5f, 1f, 0.85f, 1f),
+        new Color(0.4f, 0.6f, 1f, 1f),
+        new Color(0.8f, 0.7f, 1f, 1f)
+    };
+
+    private string NomeCor(Color cor)
+    {
+        string[] nomes = { "Natural", "Azul claro", "Verde-água",
+                           "Azul", "Roxo" };
+        for (int i = 0; i < CoresAgua.Length; i++)
+            if (CoresAgua[i] == cor)
+                return nomes[i];
+        return "Personalizada";
+    }
+
+    private Color ProximaCor(Color cor)
+    {
+        for (int i = 0; i < CoresAgua.Length; i++)
+            if (CoresAgua[i] == cor)
+                return CoresAgua[(i + 1) % CoresAgua.Length];
+        return CoresAgua[0];
+    }
+
+    // ---------- Persistencia tipo/opcoes ----------
+    // O formato de nivel do editor guarda genericamente nome, posicao
+    // e escala de cada objeto; o tamanho da caixa vai na escala. O
+    // tipo e as opcoes da agua ficam num ficheiro lateral em
+    // persistentDataPath, indexado pela posicao da caixa, para nao
+    // alterar o formato de nivel existente (niveis antigos carregam
+    // na mesma; sem ficheiro lateral, a caixa nasce como Agua).
+
+    [Serializable]
+    private class DadosCaixa
+    {
+        public float x;
+        public float y;
+        public int tipo;
+        public bool reflexo;
+        public bool ondas;
+        public float corR;
+        public float corG;
+        public float corB;
+        public float corA;
+    }
+
+    [Serializable]
+    private class ListaDadosCaixa
+    {
+        public List<DadosCaixa> caixas = new List<DadosCaixa>();
+    }
+
+    private static string CaminhoDados()
+    {
+        return Path.Combine(Application.persistentDataPath,
+            "ZoneBoxEditorData.json");
+    }
+
+    private static ListaDadosCaixa LerDados()
+    {
+        try
+        {
+            string caminho = CaminhoDados();
+            if (File.Exists(caminho))
+            {
+                ListaDadosCaixa lista = JsonUtility.FromJson<ListaDadosCaixa>(
+                    File.ReadAllText(caminho));
+                if (lista != null && lista.caixas != null)
+                    return lista;
+            }
+        }
+        catch (Exception) { }
+        return new ListaDadosCaixa();
+    }
+
+    private DadosCaixa EncontrarDados(ListaDadosCaixa lista, Vector3 posicao)
+    {
+        DadosCaixa melhor = null;
+        float melhorDistancia = 0.75f;
+        foreach (DadosCaixa dados in lista.caixas)
+        {
+            float distancia = Vector2.Distance(posicao,
+                new Vector2(dados.x, dados.y));
+            if (distancia < melhorDistancia)
+            {
+                melhorDistancia = distancia;
+                melhor = dados;
+            }
+        }
+        return melhor;
+    }
+
+    private void RestaurarDadosGuardados()
+    {
+        DadosCaixa dados = EncontrarDados(LerDados(), transform.position);
+        if (dados == null)
+            return;
+        tipoDeZona = (TipoDeZona)Mathf.Clamp(dados.tipo, 0,
+            Enum.GetValues(typeof(TipoDeZona)).Length - 1);
+        reflexoNoTopo = dados.reflexo;
+        ondasAnimadas = dados.ondas;
+        corDoCorpo = new Color(dados.corR, dados.corG, dados.corB,
+            dados.corA <= 0f ? 1f : dados.corA);
+    }
+
+    private void GuardarDados()
+    {
+        try
+        {
+            ListaDadosCaixa lista = LerDados();
+            DadosCaixa dados = EncontrarDados(lista, ultimaPosicaoGuardada);
+            if (dados == null)
+                dados = EncontrarDados(lista, transform.position);
+            if (dados == null)
+            {
+                dados = new DadosCaixa();
+                lista.caixas.Add(dados);
+            }
+            dados.x = transform.position.x;
+            dados.y = transform.position.y;
+            dados.tipo = (int)tipoDeZona;
+            dados.reflexo = reflexoNoTopo;
+            dados.ondas = ondasAnimadas;
+            dados.corR = corDoCorpo.r;
+            dados.corG = corDoCorpo.g;
+            dados.corB = corDoCorpo.b;
+            dados.corA = corDoCorpo.a;
+            File.WriteAllText(CaminhoDados(), JsonUtility.ToJson(lista));
+            ultimaPosicaoGuardada = transform.position;
+        }
+        catch (Exception) { }
     }
 
     // ---------- Gizmos ----------
