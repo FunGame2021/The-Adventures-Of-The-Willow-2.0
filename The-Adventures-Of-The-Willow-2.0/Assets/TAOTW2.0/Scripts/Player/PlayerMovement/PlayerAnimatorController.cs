@@ -11,7 +11,7 @@ public class PlayerAnimatorController : MonoBehaviour
 
     [Header("Idle Animations")]
     [SerializeField] private int numberOfIdleAnimations = 3;
-    [SerializeField] private string[] idleAnimationTriggers = { "Idle2", "Idle3" };
+    [SerializeField] private string[] idleAnimationTriggers = { "Idle", "Idle2", "Idle3" };
 
     private bool hasRandomizedIdle = false;
     private bool isIdle;
@@ -24,9 +24,7 @@ public class PlayerAnimatorController : MonoBehaviour
     [SerializeField] private float groundCheckDistance = 0.5f; // Distância reduzida
     [SerializeField] private LayerMask groundLayer;
     private bool wasFalling = false;
-    private bool wasNearGround = false;
     private bool isNearGround = false;
-    private bool triggerLock = false; // Evita múltiplos triggers
 
     private void Awake()
     {
@@ -47,17 +45,17 @@ public class PlayerAnimatorController : MonoBehaviour
         else
         {
             ResetAllAnimations();
-            animationPlayer.SetBool("Idle", true);
+            // "Idle" e um Trigger no Willow.controller (nao um Bool).
+            animationPlayer.SetTrigger("Idle");
         }
     }
 
     private void ResetAllAnimations()
     {
         if (animationPlayer == null) return;
-        // Idle tambem e reposto (antes ficava true para sempre). "dead" NAO:
-        // este reset corre todos os frames e cancelaria a animacao de morte;
-        // dead e reposto em StopDeathAnimation().
-        animationPlayer.SetBool("Idle", false);
+        // So bools: os triggers Idle/Idle2/Idle3 nao sao repostos aqui porque
+        // este reset corre todos os frames e as transicoes de idle tem exit
+        // time (o trigger tem de ficar pendente ate la).
         animationPlayer.SetBool("Walking", false);
         animationPlayer.SetBool("JumpingV", false);
         animationPlayer.SetBool("FallingV", false);
@@ -115,23 +113,12 @@ public class PlayerAnimatorController : MonoBehaviour
 
     private void PlayRandomIdleAnimation()
     {
-        // "Idle" e um bool neste Animator; um trigger com o mesmo nome nao pode
-        // coexistir e falhava em silencio. Filtra-o mesmo que ainda esteja
-        // guardado no array serializado da cena/prefab.
-        // CONFIRMAR no Animator Controller: Idle=Bool, Idle2/Idle3=Trigger.
-        var validTriggers = new System.Collections.Generic.List<string>();
-        if (idleAnimationTriggers != null)
+        // Idle/Idle2/Idle3 sao todos Triggers no Willow.controller.
+        if (idleAnimationTriggers != null && idleAnimationTriggers.Length > 0)
         {
-            foreach (string trigger in idleAnimationTriggers)
-            {
-                if (!string.IsNullOrEmpty(trigger) && trigger != "Idle")
-                    validTriggers.Add(trigger);
-            }
-        }
-        if (validTriggers.Count > 0)
-        {
-            int randomIndex = Random.Range(0, validTriggers.Count);
-            animationPlayer.SetTrigger(validTriggers[randomIndex]);
+            int randomIndex = Random.Range(0, idleAnimationTriggers.Length);
+            if (!string.IsNullOrEmpty(idleAnimationTriggers[randomIndex]))
+                animationPlayer.SetTrigger(idleAnimationTriggers[randomIndex]);
         }
         hasRandomizedIdle = true;
     }
@@ -156,8 +143,6 @@ public class PlayerAnimatorController : MonoBehaviour
         }
         else if (isGrounded)
         {
-            wasFalling = false;
-            wasNearGround = false;
             UpdateGroundAnimations();
         }
         else
@@ -168,24 +153,25 @@ public class PlayerAnimatorController : MonoBehaviour
 
     private void UpdateSwimAnimations()
     {
-        bool isMoving = Mathf.Abs(PlayerController.instance.moveInput) > inputThreshold || Mathf.Abs(PlayerController.instance.moveInputUp) > inputThreshold;
+        bool isMoving = PlayerController.instance.moveInput != 0 || PlayerController.instance.moveInputUp != 0;
         animationPlayer.SetBool(isMoving ? "Swim" : "IdleSwim", true);
     }
 
     private void UpdateClimbAnimations()
     {
-        bool isClimbing = Mathf.Abs(PlayerController.instance.moveInputUp) > inputThreshold;
+        bool isClimbing = PlayerController.instance.moveInputUp != 0;
         animationPlayer.SetBool(isClimbing ? "Climbing" : "ClimbingIdle", true);
     }
 
     private void UpdateGroundAnimations()
     {
-        // Velocity real chega (gelo/plataforma movel sem input nao e Idle);
-        // input tambem chega (arrancar contra uma parede mostra Walking).
-        bool isMoving = Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) > movementThreshold ||
+        bool isMoving = Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) > movementThreshold &&
                        Mathf.Abs(PlayerController.instance.moveInput) > inputThreshold;
 
-        animationPlayer.SetBool(isMoving ? "Walking" : "Idle", true);
+        // "Idle" e Trigger, nao Bool: parado nao se poe bool nenhum, quem
+        // trata do idle e o HandleIdleAnimations() com os triggers.
+        if (isMoving)
+            animationPlayer.SetBool("Walking", true);
         isIdle = !isMoving;
     }
 
@@ -208,29 +194,17 @@ public class PlayerAnimatorController : MonoBehaviour
 
         if (isFalling)
         {
+            // Nota: FallingVEnd/FallingHEnd existem como Trigger no
+            // Willow.controller mas nenhuma transicao os usa; os estados
+            // de aterragem entram quando FallingV/FallingH passam a false.
+            // Por isso nao se disparam esses triggers (ficariam pendentes).
             if (isMovingHorizontally)
             {
                 animationPlayer.SetBool("FallingH", true);
-
-                // Trigger na transicao para perto do chao durante a queda
-                // (antes exigia !wasFalling, falso desde o 1o frame de queda).
-                if (isNearGround && !wasNearGround && !triggerLock)
-                {
-                    animationPlayer.SetTrigger("FallingHEnd");
-                    triggerLock = true;
-                    StartCoroutine(ResetTriggerLock());
-                }
             }
             else
             {
                 animationPlayer.SetBool("FallingV", true);
-
-                if (isNearGround && !wasNearGround && !triggerLock)
-                {
-                    animationPlayer.SetTrigger("FallingVEnd");
-                    triggerLock = true;
-                    StartCoroutine(ResetTriggerLock());
-                }
             }
             wasFalling = true;
         }
@@ -246,27 +220,32 @@ public class PlayerAnimatorController : MonoBehaviour
                 animationPlayer.SetBool("JumpingV", true);
             }
             wasFalling = false;
-            triggerLock = false;
         }
-        wasNearGround = isNearGround;
     }
 
-    private IEnumerator ResetTriggerLock()
-    {
-        yield return new WaitForSeconds(0.5f);
-        triggerLock = false;
-    }
     public void OnIdleAnimationEnd() => hasRandomizedIdle = false;
 
     public void PlayDeathAnimation()
     {
         if (animationPlayer == null) return;
         ResetAllAnimations();
-        animationPlayer.SetBool("dead", true);
+        // O Willow.controller nao tem parametro nem estado de morte ("dead"
+        // nao existe): a morte e tratada no PlayerController (RB.simulated
+        // = false + timer). Aqui so se limpam triggers pendentes para nao
+        // dispararem depois do respawn.
+        animationPlayer.ResetTrigger("Idle");
+        animationPlayer.ResetTrigger("Idle2");
+        animationPlayer.ResetTrigger("Idle3");
+        animationPlayer.ResetTrigger("FallingVEnd");
+        animationPlayer.ResetTrigger("FallingHEnd");
+        hasRandomizedIdle = false;
     }
 
     public void StopDeathAnimation()
     {
-        if (animationPlayer != null) animationPlayer.SetBool("dead", false);
+        if (animationPlayer == null) return;
+        // Volta ao idle base no respawn (Idle e Trigger).
+        animationPlayer.SetTrigger("Idle");
+        hasRandomizedIdle = false;
     }
 }
