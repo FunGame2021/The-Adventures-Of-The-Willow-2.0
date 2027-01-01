@@ -4,6 +4,8 @@ using System.IO;
 using Bundos.WaterSystem;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
 using UnityEngine.UI;
 #if UNITY_EDITOR
 using UnityEditor;
@@ -99,6 +101,8 @@ public class ZoneBox : MonoBehaviour
     private Material materialSuperficieInstancia;
     private bool tamanhoAbsorvido;
     private GameObject painelEdicao;
+    private float painelAbertoEm = -10f;
+    private static ZoneBox caixaComPainelAberto;
     private float ultimoCliqueEsquerdo = -10f;
     private float inicioToque;
     private bool toqueLongoDisparado;
@@ -456,29 +460,24 @@ public class ZoneBox : MonoBehaviour
         }
     }
 
-    private bool ModoMoverObjetosAtivo()
-    {
-        // Mesmo interruptor dos outros objetos: o botao de
-        // selecionar/mover do editor (isActiveSelectPoint).
-        return LevelEditorManager.instance != null &&
-               LevelEditorManager.instance.isActiveSelectPoint;
-    }
-
     private bool PonteiroSobreCaixa(Vector2 posicaoEcra)
     {
+        if (caixaCollider == null)
+            caixaCollider = GetComponent<BoxCollider2D>();
         Camera camara = Camera.main;
         if (camara == null || caixaCollider == null)
             return false;
         Vector3 mundo = camara.ScreenToWorldPoint(
             new Vector3(posicaoEcra.x, posicaoEcra.y,
                         -camara.transform.position.z));
+        // bounds ja inclui a escala do objeto (caixa redimensionada).
         return caixaCollider.bounds.Contains(
             new Vector3(mundo.x, mundo.y, caixaCollider.bounds.center.z));
     }
 
     private void Update()
     {
-        if (!representacaoEditor || painelEdicao != null)
+        if (!representacaoEditor || !Application.isPlaying)
             return;
 
         // Se a caixa foi movida com a ferramenta de mover, atualizar
@@ -491,19 +490,44 @@ public class ZoneBox : MonoBehaviour
                 GuardarDados();
         }
 
-        // Gesto principal, igual ao dos outros objetos: ligar o
-        // "mover objetos" e clicar com o botao direito na caixa.
-        if (Input.GetMouseButtonDown(1) && ModoMoverObjetosAtivo() &&
-            PonteiroSobreCaixa(Input.mousePosition))
+        // O projeto usa SO o novo Input System
+        // (activeInputHandler: 1), por isso o Input antigo
+        // (GetMouseButtonDown/mousePosition/touchCount) nunca
+        // dispara. Ouvir Mouse/Touchscreen do Input System, como
+        // o LevelEditorCamera ja faz.
+        Mouse rato = Mouse.current;
+        Vector2 posicaoRato = rato != null
+            ? rato.position.ReadValue() : Vector2.zero;
+        bool cliqueDireito = rato != null &&
+            rato.rightButton.wasPressedThisFrame;
+        bool cliqueEsquerdo = rato != null &&
+            rato.leftButton.wasPressedThisFrame;
+
+        // Painel aberto: clicar fora dele fecha (o clique que o
+        // abriu nao conta, gracas a pequena espera inicial).
+        if (painelEdicao != null)
+        {
+            if (Time.time - painelAbertoEm > 0.25f &&
+                (cliqueDireito || cliqueEsquerdo) &&
+                (EventSystem.current == null ||
+                 !EventSystem.current.IsPointerOverGameObject()))
+                FecharCaixaEdicao();
+            return;
+        }
+
+        // Gesto principal: botao direito diretamente na caixa.
+        // Nao depende do interruptor "mover objetos": o botao
+        // direito nao coloca objetos, por isso abrir sempre que
+        // o clique acerta na caixa nao colide com o adicionar.
+        if (cliqueDireito && PonteiroSobreCaixa(posicaoRato))
         {
             AbrirCaixaEdicao();
             return;
         }
 
-        // Equivalentes dos seletores existentes (doubleTap/hold):
-        // duplo clique esquerdo e toque longo, tambem em modo mover.
-        if (Input.GetMouseButtonDown(0) && ModoMoverObjetosAtivo() &&
-            PonteiroSobreCaixa(Input.mousePosition))
+        // Alternativas dos seletores existentes: duplo clique
+        // esquerdo (0,3 s) e toque longo (1,5 s).
+        if (cliqueEsquerdo && PonteiroSobreCaixa(posicaoRato))
         {
             if (Time.time - ultimoCliqueEsquerdo <= 0.3f)
             {
@@ -513,23 +537,26 @@ public class ZoneBox : MonoBehaviour
             ultimoCliqueEsquerdo = Time.time;
         }
 
-        if (Input.touchCount == 1 && ModoMoverObjetosAtivo())
+        Touchscreen ecraTatil = Touchscreen.current;
+        if (ecraTatil != null)
         {
-            Touch toque = Input.GetTouch(0);
-            if (toque.phase == TouchPhase.Began &&
-                PonteiroSobreCaixa(toque.position))
+            var toque = ecraTatil.primaryTouch;
+            if (toque.press.wasPressedThisFrame &&
+                PonteiroSobreCaixa(toque.position.ReadValue()))
             {
                 inicioToque = Time.time;
                 toqueLongoDisparado = false;
             }
-            else if (toque.phase == TouchPhase.Stationary &&
-                     !toqueLongoDisparado &&
+            else if (toque.press.isPressed && !toqueLongoDisparado &&
+                     inicioToque > 0f &&
                      Time.time - inicioToque >= 1.5f &&
-                     PonteiroSobreCaixa(toque.position))
+                     PonteiroSobreCaixa(toque.position.ReadValue()))
             {
                 toqueLongoDisparado = true;
                 AbrirCaixaEdicao();
             }
+            if (!toque.press.isPressed)
+                inicioToque = 0f;
         }
     }
 
@@ -599,10 +626,37 @@ public class ZoneBox : MonoBehaviour
     {
         if (painelEdicao != null)
             return;
+        // Abrir uma caixa fecha a janela de outra.
+        if (caixaComPainelAberto != null && caixaComPainelAberto != this)
+            caixaComPainelAberto.FecharCaixaEdicao();
+        try
+        {
+            ConstruirCaixaEdicao();
+            caixaComPainelAberto = this;
+            painelAbertoEm = Time.time;
+        }
+        catch (Exception erro)
+        {
+            // Se o painel falhar, a caixa continua a funcionar
+            // como zona; o erro fica na consola para diagnostico.
+            Debug.LogWarning("ZoneBox: nao consegui abrir a caixa " +
+                "de edicao: " + erro.Message);
+            if (painelEdicao != null)
+                Destroy(painelEdicao);
+            painelEdicao = null;
+            if (caixaComPainelAberto == this)
+                caixaComPainelAberto = null;
+        }
+    }
+
+    private void ConstruirCaixaEdicao()
+    {
         if (FindFirstObjectByType<EventSystem>() == null)
         {
+            // Modulo do novo Input System (o StandaloneInputModule
+            // antigo nao recebe cliques neste projeto).
             GameObject eventos = new GameObject("EventSystem",
-                typeof(EventSystem), typeof(StandaloneInputModule));
+                typeof(EventSystem), typeof(InputSystemUIInputModule));
             eventos.transform.SetParent(transform, false);
         }
 
@@ -741,6 +795,8 @@ public class ZoneBox : MonoBehaviour
         if (painelEdicao != null)
             Destroy(painelEdicao);
         painelEdicao = null;
+        if (caixaComPainelAberto == this)
+            caixaComPainelAberto = null;
     }
 
     private static readonly Color[] CoresAgua =
