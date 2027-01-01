@@ -325,14 +325,14 @@ MonoBehaviour:
     m_Bits: 536870912
   rayDistance: 0.12
   isWallSliding: 0
-  wallSlidingSpeed: 0.3
+  wallSlidingSpeed: 1.5
   isWallJumping: 0
   wallJumpingDirection: -1
-  wallJumpingTime: 0.5
+  wallJumpingTime: 0.2
   wallJumpingCounter: 0
-  wallJumpingDuration: 0.5
-  wallJumpingPower: {x: 5, y: 15}
-  wallJumpingBoostPower: {x: 5, y: 17}
+  wallJumpingDuration: 0.15
+  wallJumpingPower: {x: 4.5, y: 10}
+  wallJumpingBoostPower: {x: 5, y: 10.7}
   upSpeed: 3
   moveInputUp: 0
   isOnLadder: 0
@@ -420,8 +420,8 @@ MonoBehaviour:
   - Idle
   - Idle2
   - Idle3
-  fallSpeedThreshold: -1
-  groundCheckDistance: 0.65
+  fallSpeedThreshold: -0.35
+  groundCheckDistance: 0.35
   walkReferenceSpeed: 3.5
   swimReferenceSpeed: 5
   groundLayer:

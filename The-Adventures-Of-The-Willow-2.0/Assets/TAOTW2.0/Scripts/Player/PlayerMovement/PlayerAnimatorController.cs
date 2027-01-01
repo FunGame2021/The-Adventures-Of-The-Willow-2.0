@@ -27,8 +27,8 @@ public class PlayerAnimatorController : MonoBehaviour
     private float inputThreshold = 0.2f;
 
     [Header("Fall Detection")]
-    [SerializeField] private float fallSpeedThreshold = -1f;
-    [SerializeField] private float groundCheckDistance = 0.5f;
+    [SerializeField] private float fallSpeedThreshold = -0.35f;
+    [SerializeField] private float groundCheckDistance = 0.35f;
     [SerializeField] private LayerMask groundLayer;
     private bool wasFalling = false;
     private bool isNearGround = false;
@@ -198,7 +198,7 @@ public class PlayerAnimatorController : MonoBehaviour
         // Sem clip/estado de wall slide no controller: FallingH e o mais
         // proximo (queda encostado a parede, virado para ela pelo flip).
         animationPlayer.SetBool("FallingH", true);
-        animationPlayer.speed = 0.7f;
+        animationPlayer.speed = 1f;
         wasFalling = true;
     }
 
@@ -225,8 +225,10 @@ public class PlayerAnimatorController : MonoBehaviour
     private void UpdateAirAnimations(PlayerController player)
     {
         float velocityY = player.RB.linearVelocity.y;
-        bool isMovingHorizontally = Mathf.Abs(player.RB.linearVelocity.x) > movementThreshold
-            || Mathf.Abs(player.moveInput) > inputThreshold || wasMovingBeforeJump;
+        // H/V pela velocidade real: wasMovingBeforeJump ficava preso o
+        // salto todo e forcava JumpH mesmo num salto vertical parado.
+        bool isMovingHorizontally = Mathf.Abs(player.RB.linearVelocity.x) > 0.35f
+            || Mathf.Abs(player.moveInput) > inputThreshold;
 
         isNearGround = Physics2D.Raycast(transform.position, Vector2.down,
             groundCheckDistance, groundLayer);
@@ -240,7 +242,7 @@ public class PlayerAnimatorController : MonoBehaviour
             animationPlayer.SetBool(isMovingHorizontally ? "FallingH" : "FallingV", true);
             wasFalling = true;
         }
-        else if (velocityY > 0.1f)
+        else if (velocityY > 0.35f)
         {
             animationPlayer.SetBool(isMovingHorizontally ? "JumpingH" : "JumpingV", true);
             wasFalling = false;

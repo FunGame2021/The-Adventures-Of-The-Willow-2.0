@@ -14,7 +14,7 @@ using Touch = UnityEngine.InputSystem.EnhancedTouch.Touch;
 // false = direita, Turn(true) = esquerda). Valores de referencia do prefab:
 // andar 3.5, correr 4.4, jumpPower 4, gravidade efetiva 19.62 (sameGravity 2),
 // salto segurado 2.31u / boost 2.91u, nadar 5 / boost 8, gelo teto 5,
-// sticky x0.2, wall jump vy 15/17.
+// sticky x0.2, wall jump vy 10/10.7 (2.55/2.92u, como o salto normal).
 public class PlayerController : MonoBehaviour
 {
     public static PlayerController instance;
@@ -93,14 +93,14 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private LayerMask whatIsWall;
     [SerializeField] private float rayDistance = 0.2f;
     public bool isWallSliding;
-    [SerializeField] private float wallSlidingSpeed = 2f;
+    [SerializeField] private float wallSlidingSpeed = 1.5f;
     public bool isWallJumping;
     [SerializeField] private float wallJumpingDirection;
     [SerializeField] private float wallJumpingTime = 0.2f;
     public float wallJumpingCounter;
-    [SerializeField] private float wallJumpingDuration = 0.4f;
-    [SerializeField] private Vector2 wallJumpingPower = new Vector2(10f, 22f);
-    [SerializeField] private Vector2 wallJumpingBoostPower = new Vector2(16f, 26f);
+    [SerializeField] private float wallJumpingDuration = 0.15f;
+    [SerializeField] private Vector2 wallJumpingPower = new Vector2(4.5f, 10f);
+    [SerializeField] private Vector2 wallJumpingBoostPower = new Vector2(5f, 10.7f);
     #endregion
 
     #region Ladder
@@ -513,11 +513,19 @@ public class PlayerController : MonoBehaviour
             isClimbing = false;
         if (isClimbing) { currentState = MoveState.Climb; return; }
 
+        // Direcao de saida da parede (o detetor frontal esta virado para
+        // ela): registar sempre que toca, para o wall jump funcionar
+        // tambem a subir encostado, nao so ja em slide.
+        if (touchingWall && !isGrounded)
+            wallJumpingDirection = -Mathf.Sign(transform.localScale.x == 0f ? 1f : transform.localScale.x);
+
+        // Slide com input para a parede ou neutro; input para longe sai
+        // do slide (antes qualquer input, mesmo para longe, colava).
+        float towardWall = Mathf.Sign(transform.localScale.x == 0f ? 1f : transform.localScale.x);
         isWallSliding = touchingWall && !isGrounded && RB.linearVelocity.y <= 0.5f
-            && Mathf.Abs(moveInput) > 0.01f && !stopPlayer;
+            && moveInput * towardWall >= -0.01f && !stopPlayer;
         if (isWallSliding)
         {
-            wallJumpingDirection = -Mathf.Sign(transform.localScale.x == 0f ? 1f : transform.localScale.x);
             wallJumpingCounter = wallJumpingTime;
             currentState = MoveState.WallSlide;
             return;
@@ -652,9 +660,11 @@ public class PlayerController : MonoBehaviour
                 acceleration *= turnAccelerationMultiplier;
         }
 
-        // Durante o lockout do wall jump, nao anular o impulso horizontal.
+        // Durante o lockout curto do wall jump (0.15s), preservar o
+        // impulso horizontal tal como saiu da parede; depois o controlo
+        // no ar volta normal (antes 0.5s a lutar com o input).
         if (isWallJumping && wallJumpLockoutTimer > 0f && !isGrounded)
-            acceleration = Mathf.Min(acceleration, airDeceleration);
+            return;
 
         float newX = Mathf.MoveTowards(RB.linearVelocity.x, targetX, acceleration * dt);
         RB.linearVelocity = new Vector2(newX, RB.linearVelocity.y);
@@ -676,8 +686,11 @@ public class PlayerController : MonoBehaviour
         if (jumpBufferCounter <= 0f || stopPlayer || isDead || Swimming)
             return;
 
-        // Wall jump: encostado a parede no ar (slide ou janela wallJumpingTime).
-        if (!isGrounded && touchingWall && (isWallSliding || wallJumpingCounter > 0f))
+        // Wall jump: encostado a parede no ar (slide, janela de coyote
+        // da parede, ou ainda a subir encostado a ela -- ritmo entre
+        // duas paredes sem esperar pelo slide).
+        if (!isGrounded && touchingWall && wallJumpLockoutTimer <= 0f
+            && (isWallSliding || wallJumpingCounter > 0f || RB.linearVelocity.y <= 2.5f))
         {
             DoWallJump();
             return;
@@ -706,8 +719,9 @@ public class PlayerController : MonoBehaviour
         float direction = wallJumpingDirection != 0f
             ? Mathf.Sign(wallJumpingDirection)
             : -Mathf.Sign(transform.localScale.x == 0f ? 1f : transform.localScale.x);
-        // O prefab tem power.x = 3000 (era anulado no frame seguinte);
-        // limitar a um impulso horizontal jogavel, manter vy do prefab.
+        // vy afinado para a altura do salto normal (10 -> 2.55u,
+        // boost 10.7 -> 2.92u com gravidade 19.62); vx firme e
+        // controlavel para longe da parede.
         float horizontal = direction * Mathf.Clamp(Mathf.Abs(power.x), 0f, wallJumpMaxHorizontalSpeed);
         if (Mathf.Abs(power.x) < 0.01f)
             horizontal = direction * currentMoveSpeed;
@@ -1027,6 +1041,11 @@ public class PlayerController : MonoBehaviour
             float horizontal = direction
                 * Mathf.Clamp(Mathf.Abs(wallJumpingPower.x), 0f, wallJumpMaxHorizontalSpeed);
             RB.linearVelocity = new Vector2(horizontal, wallJumpingPower.y);
+            isWallJumping = true;
+            isWallSliding = false;
+            wallJumpLockoutTimer = wallJumpingDuration;
+            wallJumpingCounter = 0f;
+            TurnInternal(direction < 0f);
         }
         isAutoJumping = false;
     }
