@@ -1,6 +1,13 @@
 using UnityEngine;
 using System.Collections;
 
+// Animacoes v3 alinhadas com o Willow.controller real:
+// Idle/Idle2/Idle3 sao Trigger; Walking/JumpingV/JumpingH/FallingV/FallingH/
+// Climbing/ClimbingIdle/Swim/IdleSwim sao Bool; FallingVEnd/FallingHEnd sao
+// Trigger sem transicoes (nao disparar); nao existe parametro de morte.
+// Clips existentes: Big tem Run, Small tem Walk (estado Player_Run nas duas
+// layers); sem clip de wall slide (reutiliza FallingH) nem de morte.
+// Campos serializados e metodos publicos mantem nome e assinatura.
 public class PlayerAnimatorController : MonoBehaviour
 {
     public static PlayerAnimatorController instance;
@@ -20,23 +27,31 @@ public class PlayerAnimatorController : MonoBehaviour
     private float inputThreshold = 0.2f;
 
     [Header("Fall Detection")]
-    [SerializeField] private float fallSpeedThreshold = -1f; // Ajustado para melhor detecção
-    [SerializeField] private float groundCheckDistance = 0.5f; // Distância reduzida
+    [SerializeField] private float fallSpeedThreshold = -1f;
+    [SerializeField] private float groundCheckDistance = 0.5f;
     [SerializeField] private LayerMask groundLayer;
     private bool wasFalling = false;
     private bool isNearGround = false;
-    private bool triggerLock = false; // Evita múltiplos triggers
+
+    [Header("V3 Animation Speed")]
+    [SerializeField] private float walkReferenceSpeed = 3.5f;
+    [SerializeField] private float swimReferenceSpeed = 5f;
+
+    private bool wasGrounded;
+    private bool deathAnimationPlaying;
 
     private void Awake()
     {
         if (instance == null)
-        {
             instance = this;
-        }
+        if (animationPlayer == null)
+            animationPlayer = GetComponentInChildren<Animator>();
     }
 
     public void SetFinishState(bool isFinishing)
     {
+        if (animationPlayer == null) return;
+        animationPlayer.speed = 1f;
         if (isFinishing)
         {
             ResetAllAnimations();
@@ -45,12 +60,21 @@ public class PlayerAnimatorController : MonoBehaviour
         else
         {
             ResetAllAnimations();
-            animationPlayer.SetBool("Idle", true);
+            animationPlayer.SetTrigger("Idle");
+            hasRandomizedIdle = false;
         }
+    }
+
+    // Aditivo (novo): particulas de powerup se um dia forem ligadas no prefab.
+    public void PlayGetPowerUp()
+    {
+        if (getPowerUp != null)
+            getPowerUp.Play();
     }
 
     private void ResetAllAnimations()
     {
+        if (animationPlayer == null) return;
         animationPlayer.SetBool("Walking", false);
         animationPlayer.SetBool("JumpingV", false);
         animationPlayer.SetBool("FallingV", false);
@@ -61,172 +85,199 @@ public class PlayerAnimatorController : MonoBehaviour
         animationPlayer.SetBool("Swim", false);
         animationPlayer.SetBool("IdleSwim", false);
     }
-    // Adicionar no OnDrawGizmos para visualização (opcional)
+
     private void OnDrawGizmos()
     {
         Gizmos.color = Color.red;
         Gizmos.DrawLine(transform.position, transform.position + Vector3.down * groundCheckDistance);
     }
+
     void Update()
     {
-        if (PlayerController.instance.isFinishing) return;
+        if (animationPlayer == null || PlayerController.instance == null
+            || PlayerController.instance.RB == null)
+            return;
+        if (PlayerController.instance.isFinishing)
+            return;
+        if (deathAnimationPlaying)
+            return;
 
-        // Atualiza o estado de movimento antes do salto
-        if (PlayerController.instance.isGrounded)
+        PlayerController player = PlayerController.instance;
+
+        if (player.isGrounded)
         {
-            wasMovingBeforeJump = Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) > movementThreshold ||
-                                Mathf.Abs(PlayerController.instance.moveInput) > inputThreshold;
+            wasMovingBeforeJump = Mathf.Abs(player.RB.linearVelocity.x) > movementThreshold
+                || Mathf.Abs(player.moveInput) > inputThreshold;
         }
+
+        // Aterragem: voltar a sortear idle na proxima paragem.
+        if (player.isGrounded && !wasGrounded)
+            hasRandomizedIdle = false;
+        wasGrounded = player.isGrounded;
 
         UpdateMovementAnimations();
 
-        // Só verifica animações idle se não estiver em movimento
-        if (PlayerController.instance.isGrounded &&
-           !PlayerController.instance.Swimming &&
-           !PlayerController.instance.isOnWater &&
-           Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) < movementThreshold &&
-           Mathf.Abs(PlayerController.instance.moveInput) < inputThreshold)
-        {
-            HandleIdleAnimations();
-        }
-    }
+        bool stillOnGround = player.isGrounded
+            && !player.Swimming
+            && !player.isOnWater
+            && Mathf.Abs(player.RB.linearVelocity.x) < movementThreshold
+            && Mathf.Abs(player.moveInput) < inputThreshold;
 
-    private void HandleIdleAnimations()
-    {
-        if (!hasRandomizedIdle)
+        if (stillOnGround)
         {
-            PlayRandomIdleAnimation();
+            animationPlayer.speed = 1f;
+            if (!hasRandomizedIdle)
+                PlayRandomIdleAnimation();
+        }
+        else
+        {
+            hasRandomizedIdle = false;
         }
     }
 
     private void PlayRandomIdleAnimation()
     {
-        int randomIndex = Random.Range(0, idleAnimationTriggers.Length);
-        animationPlayer.SetTrigger(idleAnimationTriggers[randomIndex]);
+        if (idleAnimationTriggers != null && idleAnimationTriggers.Length > 0)
+        {
+            int count = numberOfIdleAnimations > 0
+                ? Mathf.Min(numberOfIdleAnimations, idleAnimationTriggers.Length)
+                : idleAnimationTriggers.Length;
+            int randomIndex = Random.Range(0, count);
+            if (!string.IsNullOrEmpty(idleAnimationTriggers[randomIndex]))
+                animationPlayer.SetTrigger(idleAnimationTriggers[randomIndex]);
+        }
         hasRandomizedIdle = true;
     }
 
     private void UpdateMovementAnimations()
     {
-        if (PlayerController.instance.stopPlayer) return;
-
-        bool isGrounded = PlayerController.instance.isGrounded;
-        bool isSwimming = PlayerController.instance.Swimming || PlayerController.instance.isOnWater;
-        bool isClimbing = PlayerController.instance.isClimbing;
+        PlayerController player = PlayerController.instance;
+        if (player.stopPlayer)
+        {
+            animationPlayer.speed = 1f;
+            return;
+        }
 
         ResetAllAnimations();
 
-        if (isSwimming)
+        if (player.Swimming || player.isOnWater)
+            UpdateSwimAnimations(player);
+        else if (player.isClimbing)
+            UpdateClimbAnimations(player);
+        else if (player.isWallSliding)
+            UpdateWallSlideAnimations(player);
+        else if (player.isGrounded)
+            UpdateGroundAnimations(player);
+        else
+            UpdateAirAnimations(player);
+    }
+
+    private void UpdateSwimAnimations(PlayerController player)
+    {
+        bool isMoving = Mathf.Abs(player.moveInput) > inputThreshold
+            || Mathf.Abs(player.moveInputUp) > inputThreshold
+            || player.RB.linearVelocity.magnitude > movementThreshold;
+        animationPlayer.SetBool(isMoving ? "Swim" : "IdleSwim", true);
+        float reference = swimReferenceSpeed > 0f ? swimReferenceSpeed : 5f;
+        animationPlayer.speed = isMoving
+            ? Mathf.Clamp(player.RB.linearVelocity.magnitude / reference, 0.8f, 1.6f)
+            : 1f;
+    }
+
+    private void UpdateClimbAnimations(PlayerController player)
+    {
+        bool isClimbing = Mathf.Abs(player.moveInputUp) > inputThreshold;
+        animationPlayer.SetBool(isClimbing ? "Climbing" : "ClimbingIdle", true);
+        animationPlayer.speed = isClimbing
+            ? Mathf.Clamp(Mathf.Abs(player.RB.linearVelocity.y) / 3f, 0.7f, 1.3f)
+            : 1f;
+    }
+
+    private void UpdateWallSlideAnimations(PlayerController player)
+    {
+        // Sem clip/estado de wall slide no controller: FallingH e o mais
+        // proximo (queda encostado a parede, virado para ela pelo flip).
+        animationPlayer.SetBool("FallingH", true);
+        animationPlayer.speed = 0.7f;
+        wasFalling = true;
+    }
+
+    private void UpdateGroundAnimations(PlayerController player)
+    {
+        bool isMoving = Mathf.Abs(player.RB.linearVelocity.x) > movementThreshold
+            && Mathf.Abs(player.moveInput) > inputThreshold;
+        isIdle = !isMoving;
+        if (isMoving)
         {
-            UpdateSwimAnimations();
-        }
-        else if (isClimbing)
-        {
-            UpdateClimbAnimations();
-        }
-        else if (isGrounded)
-        {
-            UpdateGroundAnimations();
+            animationPlayer.SetBool("Walking", true);
+            float reference = walkReferenceSpeed > 0f ? walkReferenceSpeed : 3.5f;
+            // Andar (3.5) = 1x; correr (4.4) acelera o clip Run/Walk.
+            animationPlayer.speed = Mathf.Clamp(
+                Mathf.Abs(player.RB.linearVelocity.x) / reference, 0.8f, 1.4f);
         }
         else
         {
-            UpdateAirAnimations();
+            animationPlayer.speed = 1f;
         }
+        wasFalling = false;
     }
 
-    private void UpdateSwimAnimations()
+    private void UpdateAirAnimations(PlayerController player)
     {
-        bool isMoving = PlayerController.instance.moveInput != 0 || PlayerController.instance.moveInputUp != 0;
-        animationPlayer.SetBool(isMoving ? "Swim" : "IdleSwim", true);
-    }
+        float velocityY = player.RB.linearVelocity.y;
+        bool isMovingHorizontally = Mathf.Abs(player.RB.linearVelocity.x) > movementThreshold
+            || Mathf.Abs(player.moveInput) > inputThreshold || wasMovingBeforeJump;
 
-    private void UpdateClimbAnimations()
-    {
-        bool isClimbing = PlayerController.instance.moveInputUp != 0;
-        animationPlayer.SetBool(isClimbing ? "Climbing" : "ClimbingIdle", true);
-    }
+        isNearGround = Physics2D.Raycast(transform.position, Vector2.down,
+            groundCheckDistance, groundLayer);
 
-    private void UpdateGroundAnimations()
-    {
-        bool isMoving = Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) > movementThreshold &&
-                       Mathf.Abs(PlayerController.instance.moveInput) > inputThreshold;
+        animationPlayer.speed = 1f;
 
-        animationPlayer.SetBool(isMoving ? "Walking" : "Idle", true);
-        isIdle = !isMoving;
-    }
-
-    private void UpdateAirAnimations()
-    {
-        float velocityY = PlayerController.instance.RB.linearVelocity.y;
-        bool isMovingHorizontally = Mathf.Abs(PlayerController.instance.RB.linearVelocity.x) > movementThreshold ||
-                                  Mathf.Abs(PlayerController.instance.moveInput) > inputThreshold;
-
-        // Verificação mais precisa do chão
-        isNearGround = Physics2D.Raycast(transform.position, Vector2.down, groundCheckDistance, groundLayer);
-
-        bool isFalling = velocityY < fallSpeedThreshold;
-
-        // Resetar estados
-        animationPlayer.SetBool("JumpingV", false);
-        animationPlayer.SetBool("FallingV", false);
-        animationPlayer.SetBool("JumpingH", false);
-        animationPlayer.SetBool("FallingH", false);
-
-        if (isFalling)
+        if (velocityY < fallSpeedThreshold)
         {
-            if (isMovingHorizontally)
-            {
-                animationPlayer.SetBool("FallingH", true);
-
-                // Trigger quando está perto do chão e não estava antes
-                if (isNearGround && !wasFalling && !triggerLock)
-                {
-                    animationPlayer.SetTrigger("FallingHEnd");
-                    triggerLock = true;
-                    StartCoroutine(ResetTriggerLock());
-                }
-            }
-            else
-            {
-                animationPlayer.SetBool("FallingV", true);
-
-                if (isNearGround && !wasFalling && !triggerLock)
-                {
-                    animationPlayer.SetTrigger("FallingVEnd");
-                    triggerLock = true;
-                    StartCoroutine(ResetTriggerLock());
-                }
-            }
+            // FallingVEnd/FallingHEnd nao tem transicoes: os estados de
+            // aterragem entram quando FallingV/FallingH passam a false.
+            animationPlayer.SetBool(isMovingHorizontally ? "FallingH" : "FallingV", true);
             wasFalling = true;
         }
+        else if (velocityY > 0.1f)
+        {
+            animationPlayer.SetBool(isMovingHorizontally ? "JumpingH" : "JumpingV", true);
+            wasFalling = false;
+        }
         else
         {
-            // Estado de subida
-            if (isMovingHorizontally)
-            {
-                animationPlayer.SetBool("JumpingH", true);
-            }
+            // Apice: manter a familia H/V sem piscar entre jump e fall.
+            if (wasFalling)
+                animationPlayer.SetBool(isMovingHorizontally ? "FallingH" : "FallingV", true);
             else
-            {
-                animationPlayer.SetBool("JumpingV", true);
-            }
-            wasFalling = false;
-            triggerLock = false;
+                animationPlayer.SetBool(isMovingHorizontally ? "JumpingH" : "JumpingV", true);
         }
     }
 
-    private IEnumerator ResetTriggerLock()
-    {
-        yield return new WaitForSeconds(0.5f);
-        triggerLock = false;
-    }
     public void OnIdleAnimationEnd() => hasRandomizedIdle = false;
 
     public void PlayDeathAnimation()
     {
+        if (animationPlayer == null) return;
+        deathAnimationPlaying = true;
         ResetAllAnimations();
-        animationPlayer.SetBool("dead", true);
+        animationPlayer.speed = 1f;
+        // Sem parametro/estado de morte no Willow.controller: limpar
+        // triggers pendentes para nao dispararem depois do respawn.
+        animationPlayer.ResetTrigger("Idle");
+        animationPlayer.ResetTrigger("Idle2");
+        animationPlayer.ResetTrigger("Idle3");
+        animationPlayer.ResetTrigger("FallingVEnd");
+        animationPlayer.ResetTrigger("FallingHEnd");
+        hasRandomizedIdle = false;
     }
 
-    public void StopDeathAnimation() => animationPlayer.SetBool("dead", false);
+    public void StopDeathAnimation()
+    {
+        if (animationPlayer == null) return;
+        deathAnimationPlaying = false;
+        animationPlayer.SetTrigger("Idle");
+        hasRandomizedIdle = false;
+    }
 }
