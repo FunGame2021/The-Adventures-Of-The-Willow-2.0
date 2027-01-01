@@ -52,7 +52,7 @@ def snow_transform(im, strength=1.0, seed=7):
         noise = ndimage.gaussian_filter(
             rng.random((h, im.width)).astype(np.float32), sigma=max(2, h // 300)
         )
-        noise = (noise - noise.min()) / max(noise.ptp(), 1e-6)
+        noise = (noise - noise.min()) / max(np.ptp(noise), 1e-6)
         cap = np.zeros((h, im.width), dtype=np.float32)
         for d in range(thick):
             shifted = np.zeros_like(top_edge)
