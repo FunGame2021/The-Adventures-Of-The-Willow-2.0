@@ -433,11 +433,12 @@ public class PlayerController : MonoBehaviour
                 {
                     AudioManager.instance.PlayOneShot(FMODEvents.instance.playerJump, this.transform.position);
                 }
-                if (isGrounded || coyoteTimeCounter > 0 && !Swimming)
+                if ((isGrounded || coyoteTimeCounter > 0) && !Swimming)
                 {
                     jump = true;
                     RB.linearVelocity = new Vector2(RB.linearVelocity.x, jumpPower);
                     jumpTimeCounter = 0;
+                    coyoteTimeCounter = 0; // consome o coyote: sem segundo salto no ar
                 }
                 if (isClimbing && !Swimming)
                 {
@@ -463,6 +464,7 @@ public class PlayerController : MonoBehaviour
                     jump = true;
                     RB.linearVelocity = new Vector2(RB.linearVelocity.x, jumpPower);
                     jumpTimeCounter = 0;
+                    coyoteTimeCounter = 0; // consome o coyote: sem segundo salto no ar
                     lastMobileJumpTime = Time.time;
                 }
 
